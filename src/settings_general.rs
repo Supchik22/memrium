@@ -638,6 +638,27 @@ pub(super) fn page_mouse(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw:
     ui.toggle(rx - 44.0, py + 130.0, &mut input.natural_scroll);
     ui.row(px, py + 178.0, "Left-handed");
     ui.toggle(rx - 44.0, py + 166.0, &mut input.left_handed);
+
+    // ---- hot corners: what the pointer does when it is pushed into a corner
+    const ACTIONS: [(&str, &str); 5] = [("", "Off"), ("overview", "Windows"), ("show-desktop", "Desktop"), ("launcher", "Apps"), ("lock", "Lock")];
+    let hy = py + 196.0 + 34.0;
+    ui.section(x, hy, "HOT CORNERS");
+    let gy = hy + 12.0;
+    group(ui, [x, gy, cw, 4.0 * 46.0 + 12.0]);
+    let names = ["Top left", "Top right", "Bottom left", "Bottom right"];
+    let labels: Vec<&str> = ACTIONS.iter().map(|a| a.1).collect();
+    for (i, name) in names.iter().enumerate() {
+        let ry = gy + 6.0 + i as f32 * 46.0;
+        if i > 0 {
+            separator(ui, x, ry, cw);
+        }
+        ui.row(px, ry + 29.0, name);
+        let mut sel = ACTIONS.iter().position(|a| a.0 == input.hot_corners[i]).unwrap_or(0);
+        if ui.segmented([rx - 340.0, ry + 9.0, 340.0, 28.0], &labels, &mut sel) {
+            input.hot_corners[i] = ACTIONS[sel].0.to_string();
+        }
+    }
+    ui.text(x + 4.0, gy + 4.0 * 46.0 + 30.0, "Push the pointer into a corner. Not while a game or a video is full screen.", 12.0, false, ui.ink, 0.55, Align::Left);
 }
 
 pub(super) fn page_touchpad(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw: f32) {

@@ -169,10 +169,10 @@ pub fn scan() -> Vec<AppEntry> {
 
 /// The programs of the desktop that ship beside it and have no desktop file: (executable, id, name, kind of program,
 /// icon, search words, categories). Each is listed when its executable is there.
-const OWN: [(&str, &str, &str, &str, &str, &str, &[&str]); 14] = [
+const OWN: [(&str, &str, &str, &str, &str, &str, &[&str]); 17] = [
     ("memrium_files", "memrium-files", "Files", "File Manager", "memrium-files", "folder browse explorer finder dolphin documents downloads", &["Utility", "FileManager"]),
     ("memrium_calc", "memrium-calc", "Memrium Calculator", "Calculator", "memrium-calc", "calc math sum arithmetic numbers", &["Utility", "Calculator"]),
-    ("memrium_player", "memrium-player", "Memrium Player", "Media Player", "memrium-player", "video audio music movie mpv film", &["AudioVideo", "Player"]),
+    ("memrium_endorphin", "memrium-endorphin", "Memrium Endorphin", "Media Player", "memrium-endorphin", "video audio music movie mpv film", &["AudioVideo", "Player"]),
     ("memrium_snake", "memrium-snake", "Memrium Snake", "Game", "memrium-snake", "snake game arcade retro nokia", &["Game", "ArcadeGame"]),
     ("memrium_tictactoe", "memrium-tictactoe", "Memrium Tic-Tac-Toe", "Game", "memrium-tictactoe", "tic tac toe noughts crosses xo game board хрестики нулики", &["Game", "BoardGame"]),
     ("memrium_lightsout", "memrium-lightsout", "Memrium Lights Out", "Puzzle Game", "memrium-lightsout", "lights out puzzle game logic grid вимкни світло головоломка", &["Game", "LogicGame"]),
@@ -183,6 +183,9 @@ const OWN: [(&str, &str, &str, &str, &str, &str, &[&str]); 14] = [
     ("memrium_icons", "memrium-icons", "Memrium Icons", "Icon Composer", "memrium-icons", "icon icons composer glass vector draw svg shapes editor inkscape design theme", &["Graphics", "Utility"]),
     ("memrium_view", "memrium-view", "Memrium Pictures", "Image Viewer", "memrium-pictures", "photo image picture gallery view png jpeg", &["Graphics", "Viewer"]),
     ("memrium_packages", "memrium-packages", "Memrium Packages", "Package Browser", "memrium-packages", "packages nix nixpkgs software install store apps programs search browse", &["System", "PackageManager"]),
+    ("memrium_web", "memrium-web", "Memrium Web", "Web Browser", "memrium-web", "web browser internet http https site page url wpe webkit surf", &["Network", "WebBrowser"]),
+    ("memrium_legramium", "memrium-legramium", "Memrium Legramium", "Messenger", "memrium-legramium", "telegram chat messages messenger legramium contacts", &["Network", "InstantMessaging"]),
+    ("memrium_notes", "memrium-notes", "Memrium Notes", "Notes", "org.gnome.Gnote", "notes note notebook markdown memo todo checklist list write нотатки нотатка записи", &["Office", "Utility"]),
     ("memrium_maps", "memrium-maps", "Memrium Maps", "Maps", "memrium-maps", "map maps openstreetmap osm 3d buildings navigation location place search street city", &["Utility", "Maps"]),
 ];
 
@@ -215,7 +218,7 @@ fn memrium_paint() -> Option<AppEntry> {
         name: "Memrium Paint".into(),
         generic_name: "Image Editor".into(),
         exec: exe.to_string_lossy().to_string(),
-        icon: "applications-graphics".into(),
+        icon: "memrium-paint".into(),
         keywords: "draw drawing picture image bitmap brush mspaint kolourpaint".into(),
         terminal: false,
         wm_class: "memrium-paint".into(),
@@ -234,7 +237,7 @@ fn memrium_term() -> Option<AppEntry> {
         name: "Memrium Terminal".into(),
         generic_name: "Terminal Emulator".into(),
         exec: exe.to_string_lossy().to_string(),
-        icon: "utilities-terminal".into(),
+        icon: "memrium-term".into(),
         keywords: "shell console command line cli".into(),
         terminal: false,
         wm_class: "memrium-term".into(),
@@ -317,7 +320,10 @@ pub fn launch_in(app: &AppEntry, socket: &str, dir: Option<&Path>) -> std::io::R
         line = without_wayland(&line);
     }
     let (line, rule_env) = with_launch(&line, launch);
-    cmd.arg("-c").arg(format!("exec {line}"));
+    // the shell waits for its stdin to close (`appscope::adopt` does that once it is in its scope), so that nothing it starts
+    // is born outside; the program itself gets no stdin
+    let scoped = !app.id.is_empty();
+    cmd.arg("-c").arg(if scoped { format!("read -r _; exec {line} </dev/null") } else { format!("exec {line}") });
     cmd.env("WAYLAND_DISPLAY", socket).env("XDG_SESSION_TYPE", "wayland").env("MOZ_ENABLE_WAYLAND", "1").env("QT_QPA_PLATFORM", "wayland;xcb").env("GDK_BACKEND", "wayland,x11");
     // the file dialog is the portal's (Memrium Files) in every toolkit; Electron draws on Wayland (see session/memrium-session)
     cmd.env("GTK_USE_PORTAL", "1").env("GDK_DEBUG", "portals").env("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
@@ -332,9 +338,13 @@ pub fn launch_in(app: &AppEntry, socket: &str, dir: Option<&Path>) -> std::io::R
     if let Some(d) = dir {
         cmd.current_dir(d);
     }
-    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    cmd.stdin(if scoped { std::process::Stdio::piped() } else { std::process::Stdio::null() }).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     let before_spawn = std::time::Instant::now();
-    cmd.spawn()?;
+    let mut child = cmd.spawn()?;
+    // a cgroup of its own from the start: hibernation can then push its memory out
+    if let Some(gate) = child.stdin.take() {
+        crate::appscope::adopt(child.id(), &app.id, gate);
+    }
     if std::env::var_os("MEMRIUM_STATS").is_some() {
         eprintln!("stats: launch_in {}: prepare {:.1} ms, spawn {:.1} ms", app.name, (before_spawn - started).as_secs_f64() * 1e3, before_spawn.elapsed().as_secs_f64() * 1e3);
     }
@@ -455,6 +465,77 @@ impl IconSlot {
         if let Ok(mut g) = self.0.write() {
             *g = Some(index);
         }
+    }
+}
+
+/// The other names the icons of a theme go by: Papirus keeps one drawing and makes the rest of the names symlinks to it
+/// (`org.mozilla.firefox` -> `firefox`). One folder of the theme's sizes at a time (`apps`, `mimetypes`...).
+#[derive(Default)]
+pub struct PackLinks {
+    /// link name -> the name of the drawing it ends at
+    canon: HashMap<String, String>,
+    /// drawing name -> the link names, sorted
+    links: HashMap<String, Vec<String>>,
+}
+
+impl PackLinks {
+    /// The links of the folders called `dir` in the first installed copy of the theme `pack`.
+    pub fn load(pack: &str, dir: &str) -> PackLinks {
+        icon_dirs().into_iter().map(|b| Self::in_theme(&b.join(pack), dir)).find(|l| !l.canon.is_empty()).unwrap_or_default()
+    }
+
+    /// The links in `<theme>/<size>/<dir>` and `<theme>/<dir>/<size>`.
+    pub(crate) fn in_theme(theme: &Path, dir: &str) -> PackLinks {
+        let mut canon: HashMap<String, String> = HashMap::new();
+        let subs = |p: &Path| -> Vec<PathBuf> {
+            let mut v: Vec<PathBuf> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
+            // (the bigger sizes first: should a name point elsewhere in a small size, the big drawing's word counts)
+            v.sort_by_key(|p| std::cmp::Reverse(p.file_name().and_then(|n| n.to_str()).and_then(|n| n.split('x').next()?.parse::<u32>().ok()).unwrap_or(0)));
+            v
+        };
+        let mut folders: Vec<PathBuf> = subs(theme).iter().map(|s| s.join(dir)).collect();
+        folders.extend(subs(&theme.join(dir)));
+        for folder in folders {
+            let Ok(rd) = std::fs::read_dir(&folder) else { continue };
+            for e in rd.flatten() {
+                if !e.file_type().is_ok_and(|t| t.is_symlink()) {
+                    continue;
+                }
+                let path = e.path();
+                let Some(name) = path.file_stem().and_then(|n| n.to_str()) else { continue };
+                if canon.contains_key(name) {
+                    continue;
+                }
+                let Ok(end) = std::fs::canonicalize(&path) else { continue };
+                // (a link into another context is not another name of an icon of this one)
+                let same = end.parent().and_then(|p| p.file_name()).is_some_and(|n| n == dir) || end.parent().and_then(|p| p.parent()).and_then(|p| p.file_name()).is_some_and(|n| n == dir);
+                if let Some(to) = end.file_stem().and_then(|n| n.to_str()).filter(|to| same && *to != name) {
+                    canon.insert(name.to_string(), to.to_string());
+                }
+            }
+        }
+        let mut links: HashMap<String, Vec<String>> = HashMap::new();
+        for (name, to) in &canon {
+            links.entry(to.clone()).or_default().push(name.clone());
+        }
+        links.values_mut().for_each(|v| v.sort());
+        PackLinks { canon, links }
+    }
+
+    /// The name of the drawing `name` is a link to; `name` itself when it is a drawing (or unknown).
+    pub fn canonical<'a>(&'a self, name: &'a str) -> &'a str {
+        self.canon.get(name).map_or(name, String::as_str)
+    }
+
+    /// The links to the drawing `name`.
+    pub fn links_to(&self, name: &str) -> &[String] {
+        self.links.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every name of the drawing `name` stands for, the drawing's own first (`name` may be any of them).
+    pub fn family<'a>(&'a self, name: &'a str) -> Vec<&'a str> {
+        let canon = self.canonical(name);
+        std::iter::once(canon).chain(self.links_to(canon).iter().map(String::as_str)).collect()
     }
 }
 

@@ -59,6 +59,9 @@ struct Params {
     edge_sharp: f32,
     tr_top: f32,
     tr_span: f32,
+    hue_mix: f32,
+    edge_dark: f32,
+    inner_dark: f32,
 }
 
 @group(0) @binding(0) var<uniform> p: Params;
@@ -483,7 +486,28 @@ fn specular(@builtin(global_invocation_id) g: vec3<u32>) {
     let py = f32(g.y) / nf - 0.5;
     let sh = clamp(0.5 - (px * p.lx + py * p.ly) * 0.9, 0.0, 1.0);
     let sheen = sh * sh * p.sheen;
-    let lit = clamp(acc.rgb + vec3<f32>(da * (light + sheen) - da * dark), vec3<f32>(0.0), vec3<f32>(da));
+    // white added, or a screen by a power that keeps the glass's colour (hue_mix blends them); the edges away from the
+    // light then get a power darkening that deepens the colour
+    var base = acc.rgb;
+    var lit = base;
+    if da > 1e-4 {
+        // deeper in its own colour along the whole edge, inside it, under the light put on after
+        let inner = 1.0 + p.inner_dark * edge * (0.5 + 0.5 * (1.0 - min(spec, 1.0)));
+        if inner > 1.0 {
+            base = da * pow(clamp(acc.rgb / da, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(inner));
+        }
+        let added = base + vec3<f32>(da * (light + sheen));
+        let u = clamp(base / da, vec3<f32>(0.0), vec3<f32>(1.0));
+        let screened = da * (vec3<f32>(1.0) - pow(vec3<f32>(1.0) - u, vec3<f32>(1.0 + 16.0 * (light + sheen))));
+        lit = mix(added, screened, p.hue_mix);
+        let deepen = 1.0 + p.edge_dark * edge * (1.0 - min(spec, 1.0));
+        if deepen > 1.0 {
+            lit = da * pow(clamp(lit / da, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(deepen));
+        }
+    } else {
+        lit = base + vec3<f32>(da * (light + sheen));
+    }
+    lit = clamp(lit - vec3<f32>(da * dark), vec3<f32>(0.0), vec3<f32>(da));
     planes[j] = vec4<f32>(mix(acc.rgb, lit, min(a, 1.0)), da);
 }
 

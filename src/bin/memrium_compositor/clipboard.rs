@@ -105,6 +105,8 @@ pub struct Clipboard {
     serving: Option<u64>,
     /// the clipboard is being set by us: the announcement that follows is not a copy
     own_expected: bool,
+    /// the window that had the keyboard when a program last copied (None: nothing we can keep for it)
+    from: Option<u64>,
     dirty: Option<Instant>,
     /// paste into the program in front once this time has come
     paste_at: Option<Instant>,
@@ -119,7 +121,7 @@ impl Clipboard {
     }
 
     fn empty(tx: Sender<Fetched>, rx: Receiver<Fetched>) -> Clipboard {
-        Clipboard { items: Vec::new(), next_id: 1, want: None, tx, rx, serving: None, own_expected: false, dirty: None, paste_at: None }
+        Clipboard { items: Vec::new(), next_id: 1, want: None, tx, rx, serving: None, own_expected: false, from: None, dirty: None, paste_at: None }
     }
 
     fn load(&mut self) {
@@ -262,11 +264,26 @@ impl State {
         }
         // we are not the owner any more
         self.clipboard.serving = None;
+        self.clipboard.from = None;
         // a password manager marks what it copies as secret
         if mimes.iter().any(|m| m == "x-kde-passwordManagerHint") {
             return;
         }
         self.clipboard.want = Some(mimes);
+        self.clipboard.from = self.wins.iter().rev().find(|w| !w.minimized && !w.or).map(|w| w.id);
+    }
+
+    /// A program that copied is about to stop answering (hibernation): offer what it copied ourselves.
+    pub fn clip_take_over(&mut self, windows: &std::collections::HashSet<u64>) {
+        if !self.clipboard.from.is_some_and(|w| windows.contains(&w)) {
+            return;
+        }
+        let Some((id, mimes)) = self.clipboard.items.iter().max_by_key(|e| (e.at, e.id)).map(|e| (e.id, e.mimes())) else { return };
+        self.clipboard.from = None;
+        self.clipboard.serving = Some(id);
+        self.clipboard.own_expected = true;
+        set_data_device_selection(&self.dh, &self.seat, mimes, ());
+        self.clipboard.own_expected = false;
     }
 
     /// Make a picture (PNG bytes) the clipboard, and keep it in the history.

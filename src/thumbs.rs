@@ -40,6 +40,10 @@ pub fn pictures_in(dir: &Path, n: usize) -> Vec<PathBuf> {
 
 /// The folder icon with a few of its pictures fanned out over the body.
 pub fn folder_preview(base: &image::RgbaImage, dir: &Path) -> Option<image::RgbaImage> {
+    // looking into every folder of a phone is too many round trips
+    if crate::fsops::is_phone(dir) {
+        return None;
+    }
     let pics: Vec<image::RgbaImage> = pictures_in(dir, 3).iter().filter_map(|p| image::open(p).ok()).map(|i| i.thumbnail(96, 96).to_rgba8()).collect();
     if pics.is_empty() {
         return None;
@@ -82,17 +86,61 @@ pub fn square(img: image::RgbaImage) -> image::RgbaImage {
 }
 
 
+// ------------------------------------------------------------------------------------------ saved icon documents
+
+/// Is `path` a saved icon document of the icon composer?
+pub fn is_memicon(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("memicon"))
+}
+
+/// The document at `path` drawn in each of `looks`, `n` px each, side by side with a gap between (transparent). Drawn on
+/// the processor, so a file manager needs no graphics card for it; the glass tuning is the user's own.
+pub fn memicon_looks(path: &Path, looks: &[crate::icondoc::Appearance], n: u32) -> Option<image::RgbaImage> {
+    use std::cell::RefCell;
+    thread_local! {
+        static RENDERER: RefCell<crate::iconrender::Renderer> = RefCell::new({
+            let mut r = crate::iconrender::Renderer::new();
+            r.cpu = true;
+            r.tune = crate::iconrender::GlassTune::load();
+            r
+        });
+    }
+    let doc = crate::icondoc::load(path).ok()?;
+    let gap = n / 8;
+    let mut out = image::RgbaImage::new(n * looks.len() as u32 + gap * looks.len().saturating_sub(1) as u32, n);
+    RENDERER.with(|r| {
+        let mut r = r.borrow_mut();
+        for (i, look) in looks.iter().enumerate() {
+            let img = r.render_cpu(&doc, *look, n);
+            image::imageops::overlay(&mut out, &img, (i as u32 * (n + gap)) as i64, 0);
+        }
+    });
+    Some(out)
+}
+
+/// The picture of a file, to be scaled down: the file itself, or for a file on a phone the small preview the phone
+/// makes (of photos and videos), so the whole file does not cross the network.
+pub fn picture(path: &Path) -> Option<image::DynamicImage> {
+    if is_memicon(path) {
+        return memicon_looks(path, &[crate::icondoc::Appearance::Default], 256).map(image::DynamicImage::ImageRgba8);
+    }
+    match crate::fsops::phone_thumb(path) {
+        Some(preview) => image::load_from_memory(&std::fs::read(preview).ok()?).ok(),
+        None => image::open(path).ok(),
+    }
+}
+
 /// A thumbnail of the picture at `path`, fitted into a 128 px square (None for a file too big or one that cannot be
 /// read). SVG drawings are drawn at that size.
 pub fn thumbnail(path: &Path) -> Option<image::RgbaImage> {
-    let big = std::fs::metadata(path).map(|m| m.len() > 40_000_000).unwrap_or(true);
+    let big = !crate::fsops::is_phone(path) && std::fs::metadata(path).map(|m| m.len() > 40_000_000).unwrap_or(true);
     if big {
         None
     } else if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
         crate::apps::load_icon_file(path, 128)
     } else {
         // (kept on disk in the shared cache: a folder of photos opened again is not decoded again)
-        let kept = crate::thumbcache::shared(path, || image::open(path).ok().map(|i| (i.thumbnail(crate::thumbcache::LARGE, crate::thumbcache::LARGE).to_rgba8(), Vec::new())))?;
+        let kept = crate::thumbcache::shared(path, || picture(path).map(|i| (i.thumbnail(crate::thumbcache::LARGE, crate::thumbcache::LARGE).to_rgba8(), Vec::new())))?;
         Some(square(kept.img))
     }
 }
@@ -318,6 +366,9 @@ fn blank_page(base: &image::RgbaImage) -> Option<(image::RgbaImage, Page)> {
 /// indentation, the pieces of each in the colours of a code editor, the keywords in the colour of the language. None for
 /// a file that is not text, or an empty one.
 pub fn code_preview(base: &image::RgbaImage, path: &Path, prose: bool) -> Option<image::RgbaImage> {
+    if crate::fsops::is_phone(path) {
+        return None;
+    }
     use std::io::Read;
     let mut buf = vec![0u8; 12 * 1024];
     let n = std::fs::File::open(path).ok()?.read(&mut buf).ok()?;
@@ -525,7 +576,7 @@ mod code_tests {
 
 /// The first page of a PDF, about `LARGE` px high, and how many pages it has. Drawn in pure Rust (hayro); a file that is
 /// locked with a password, damaged or too big gives None.
-fn pdf_page(path: &Path) -> Option<(image::RgbaImage, usize)> {
+pub fn pdf_page(path: &Path) -> Option<(image::RgbaImage, usize)> {
     use hayro::hayro_interpret::InterpreterSettings;
     use hayro::hayro_syntax::Pdf;
     if std::fs::metadata(path).ok()?.len() > 80_000_000 {
@@ -562,6 +613,9 @@ fn sheets_behind(pages: usize) -> usize {
 /// A PDF as a stack of paper: its first page on top, as many sheets behind it as its length asks (a leaflet is one sheet,
 /// a book a thick stack), in a 128 px square. The page is kept in the shared cache with its page count.
 pub fn pdf_preview(path: &Path) -> Option<image::RgbaImage> {
+    if crate::fsops::is_phone(path) {
+        return None;
+    }
     let kept = crate::thumbcache::shared(path, || pdf_page(path).map(|(img, n)| (img, vec![("Thumb::Document::Pages", n.to_string())])))?;
     let pages = kept.fields.get("Thumb::Document::Pages").and_then(|n| n.parse().ok()).unwrap_or(1);
     let behind = sheets_behind(pages);
@@ -658,6 +712,9 @@ fn draw_wave(img: &mut image::RgbaImage, wave: &[u8], left: f32, right: f32, mid
 /// A song: its cover with the waveform across the lower part in white, or (without a cover) the waveform drawn on its
 /// type icon `base` in the colour of music. None: neither could be had.
 pub fn audio_preview(base: Option<&image::RgbaImage>, path: &Path) -> Option<image::RgbaImage> {
+    if crate::fsops::is_phone(path) {
+        return None;
+    }
     let wave = wave_of(path);
     let cover = crate::thumbcache::shared(path, || {
         let out = std::process::Command::new("ffmpeg")
@@ -858,6 +915,9 @@ fn lay_sheet(canvas: &mut [[f32; 4]], w: u32, h: u32, k: f32, sheet: &Sheet, deg
 /// The empty folder icon `base` of our theme with a few of the files of `dir` in it: their tops peek out from between the back
 /// and the front, fanned like the papers of the full folder. `sheet` makes the paper of a file. None: nothing to show.
 pub fn folder_contents(base: &image::RgbaImage, dir: &Path, sheet: &dyn Fn(&Path) -> Option<Sheet>) -> Option<image::RgbaImage> {
+    if crate::fsops::is_phone(dir) {
+        return None;
+    }
     let sheets: Vec<Sheet> = files_in(dir, 3).iter().filter_map(|p| sheet(p)).collect();
     if sheets.is_empty() {
         return None;

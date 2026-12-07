@@ -50,6 +50,45 @@ impl State {
         }
     }
 
+    /// Hot corners: the pointer reaching a corner of the desktop runs the action chosen for it (Settings -> Mouse). It fires
+    /// once on arrival; the pointer has to leave the corner (a few pixels) before it can fire again. Not while a game or a
+    /// video covers the screen, nor in the middle of a drag.
+    pub fn hot_corner_check(&mut self, x: f32, y: f32) {
+        const EDGE: f32 = 2.0;
+        const LEAVE: f32 = 48.0;
+        let [w, h] = self.size;
+        let near = |a: f32, b: f32| a <= b;
+        let corner = match (near(x, EDGE), near(w - 1.0 - x, EDGE), near(y, EDGE), near(h - 1.0 - y, EDGE)) {
+            (true, _, true, _) => Some(0),
+            (_, true, true, _) => Some(1),
+            (true, _, _, true) => Some(2),
+            (_, true, _, true) => Some(3),
+            _ => None,
+        };
+        let Some(c) = corner else {
+            if let Some(c) = self.corner_in {
+                let (cx, cy) = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)][c];
+                if (x - cx).hypot(y - cy) > LEAVE {
+                    self.corner_in = None;
+                }
+            }
+            return;
+        };
+        if self.corner_in == Some(c) {
+            return;
+        }
+        self.corner_in = Some(c);
+        let action = self.config.input.hot_corners[c].clone();
+        if action.is_empty() || self.grab.is_some() || self.file_drag.as_ref().is_some_and(|d| d.active) || self.corner_at.elapsed() < Duration::from_millis(600) {
+            return;
+        }
+        if self.wins.iter().any(|w| w.mapped && !w.minimized && w.fs.is_some()) {
+            return;
+        }
+        self.corner_at = Instant::now();
+        self.key_action(&action);
+    }
+
     fn open_window_count(&self) -> usize {
         self.wins.iter().filter(|w| w.mapped && !w.or).count() + self.settings.open as usize
     }

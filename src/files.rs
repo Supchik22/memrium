@@ -30,6 +30,7 @@ pub mod cmd {
     pub const VIEW_ICONS: u32 = 120;
     pub const VIEW_DETAILS: u32 = 121;
     pub const VIEW_COMPACT: u32 = 122;
+    pub const VIEW_GALLERY: u32 = 123;
     pub const SORT_NAME: u32 = 130;
     pub const SORT_SIZE: u32 = 131;
     pub const SORT_DATE: u32 = 132;
@@ -88,6 +89,8 @@ pub enum ViewMode {
     #[default]
     Details,
     Compact,
+    /// square photo tiles grouped by date
+    Gallery,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
@@ -121,6 +124,8 @@ pub struct FilesPrefs {
     pub sidebar_headers: bool,
     pub status_bar: bool,
     pub icon_size: f32,
+    /// tiles a row in the gallery (its zoom)
+    pub gallery_cols: u32,
     pub row_h: f32,
     pub show_hidden: bool,
     pub sort: SortBy,
@@ -153,10 +158,11 @@ impl FilesPrefs {
             style: FilesStyle::Glass,
             view: ViewMode::Details,
             sidebar: true,
-            sidebar_w: 190.0,
+            sidebar_w: 170.0,
             sidebar_headers: true,
             status_bar: true,
             icon_size: 64.0,
+            gallery_cols: 6,
             row_h: 30.0,
             show_hidden: false,
             sort: SortBy::Name,
@@ -172,10 +178,10 @@ impl FilesPrefs {
         };
         match name {
             // (the names in the middle are what these presets were called before they were renamed)
-            "Icons" | "Finder" => FilesPrefs { view: ViewMode::Icons, sidebar_w: 200.0, icon_size: 72.0, status_bar: false, col_kind: false, ..base },
+            "Icons" | "Finder" => FilesPrefs { view: ViewMode::Icons, sidebar_w: 170.0, icon_size: 72.0, status_bar: false, col_kind: false, ..base },
             "Details" | "Explorer" => FilesPrefs { toolbar_labels: true, path_style: PathStyle::Address, selection_row: true, row_h: 32.0, sidebar_headers: false, ..base },
             "Minimal" => FilesPrefs { view: ViewMode::Compact, sidebar: false, status_bar: false, row_h: 28.0, ..base },
-            _ => FilesPrefs { style: FilesStyle::Dolphin, view: ViewMode::Icons, sidebar_w: 200.0, row_h: 28.0, ..base },
+            _ => FilesPrefs { style: FilesStyle::Dolphin, view: ViewMode::Icons, sidebar_w: 170.0, row_h: 28.0, ..base },
         }
     }
 

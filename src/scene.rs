@@ -186,6 +186,8 @@ pub struct DockItem {
     pub gpu: Option<bool>,
     /// its icon is still on its way here (added from a launcher, see the compositor's `dock_pin`): the slot is empty
     pub arriving: bool,
+    /// the program is hibernating: the icon is dimmed, with a moon
+    pub asleep: bool,
 }
 
 /// One window of a Dock item.
@@ -222,7 +224,7 @@ fn default_dock() -> Vec<DockItem> {
         .iter()
         .zip(names)
         .enumerate()
-        .map(|(i, (&(id, top, bot), name))| DockItem { key: format!("demo{i}"), name: name.into(), icon: DockIcon::Procedural(id, top, bot), running: i == 0, separator_before: false, windows: Vec::new(), pinned: true, badge: 0, gpu: None, arriving: false })
+        .map(|(i, (&(id, top, bot), name))| DockItem { key: format!("demo{i}"), name: name.into(), icon: DockIcon::Procedural(id, top, bot), running: i == 0, separator_before: false, windows: Vec::new(), pinned: true, badge: 0, gpu: None, arriving: false, asleep: false })
         .collect()
 }
 

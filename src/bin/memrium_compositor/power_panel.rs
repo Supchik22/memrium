@@ -6,6 +6,7 @@ use crate::state::State;
 use chebrium::ui::Ui;
 use chebrium::draw::Align;
 use chebrium::style::Tone;
+use memrium_de::sysctl::{charge_label, charge_order};
 
 const W: f32 = 340.0;
 const PAD: f32 = 18.0;
@@ -38,6 +39,10 @@ impl State {
         let battery = self.sys.battery.map(|_| y);
         if battery.is_some() {
             y += 70.0;
+        }
+        // how it is charged, where the machine offers a choice
+        if self.sys.charge_types.len() > 1 {
+            y += 74.0;
         }
         let sleep = y;
         y += if self.manual_block || !self.inhibitors.is_empty() { 54.0 } else { 30.0 };
@@ -79,7 +84,7 @@ impl State {
         // ---- battery
         if let (Some(by), Some((pct, charging))) = (battery_y, self.sys.battery) {
             ui.text(left, top + by + 12.0, "Battery", 13.0, false, ink, 0.75, Align::Left);
-            let state = if pct >= 100 { "Fully Charged" } else if charging { "Charging" } else { "On battery" };
+            let state = if self.sys.usb_c { "USB-C power" } else if pct >= 100 { "Fully Charged" } else if charging { "Charging" } else { "On battery" };
             ui.text_raw(right, top + by + 12.0, &format!("{}  {pct}%", memrium_de::i18n::tr(state)), 13.0, true, ink, 0.95, Align::Right);
             let bw = W - 2.0 * PAD;
             ui.fill([left, top + by + 24.0, bw, 8.0], 4.0, ink, 0.14);
@@ -87,6 +92,20 @@ impl State {
             ui.fill([left, top + by + 24.0, (bw * pct as f32 / 100.0).max(8.0), 8.0], 4.0, bar, 1.0);
             if let Some(h) = self.sys.health {
                 ui.text_raw(left, top + by + 56.0, &format!("{}: {h}%", memrium_de::i18n::tr("Battery health")), 12.0, false, ink, 0.6, Align::Left);
+            }
+        }
+
+        // ---- charging
+        if let (true, Some(by)) = (self.sys.charge_types.len() > 1, battery_y) {
+            let cy = top + by + 70.0;
+            let order = charge_order(&self.sys.charge_types);
+            let names: Vec<&str> = order.iter().map(|k| charge_label(k)).collect();
+            let cur = self.sys.charge.as_deref().unwrap_or("");
+            let mut sel = order.iter().position(|k| k == cur).unwrap_or(0);
+            ui.text(left, cy + 12.0, "Charging", 13.0, false, ink, 0.75, Align::Left);
+            ui.text(right, cy + 12.0, charge_label(cur), 13.0, true, ink, 0.95, Align::Right);
+            if ui.segmented([left, cy + 22.0, W - 2.0 * PAD, 32.0], &names, &mut sel) {
+                acts.push(Act::SetCharge(order[sel].clone()));
             }
         }
 

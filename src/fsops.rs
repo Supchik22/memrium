@@ -71,7 +71,7 @@ pub fn kind_of(name: &str, is_dir: bool) -> Kind {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     match ext.as_str() {
         "desktop" => Kind::App,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "tif" | "tiff" | "avif" | "ico" => Kind::Image,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "tif" | "tiff" | "avif" | "ico" | "memicon" => Kind::Image,
         "mp3" | "flac" | "ogg" | "opus" | "wav" | "m4a" | "aac" => Kind::Audio,
         "mp4" | "mkv" | "webm" | "avi" | "mov" | "m4v" => Kind::Video,
         "zip" | "tar" | "gz" | "xz" | "bz2" | "zst" | "7z" | "rar" | "iso" => Kind::Archive,
@@ -945,7 +945,7 @@ pub fn undo(op: &Undo) -> std::io::Result<()> {
     }
 }
 
-/// Our own program for a file, if there is one: pictures open in Memrium View, music and video in Memrium Player.
+/// Our own program for a file, if there is one: pictures open in Memrium View, music and video in Memrium Endorphin.
 /// (Only the formats the viewer can decode: anything else is better left to the system's default.)
 pub fn own_opener(path: &Path) -> Option<&'static str> {
     if path.is_dir() {
@@ -955,7 +955,7 @@ pub fn own_opener(path: &Path) -> Option<&'static str> {
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     match kind_of(&name, false) {
         Kind::Image if ["png", "jpg", "jpeg", "jfif", "webp", "gif", "bmp", "tif", "tiff", "ico", "svg"].contains(&ext.as_str()) => Some("memrium_view"),
-        Kind::Audio | Kind::Video => Some("memrium_player"),
+        Kind::Audio | Kind::Video => Some("memrium_endorphin"),
         _ if crate::archive::is_archive(path) => Some("memrium_archive"),
         _ => None,
     }
@@ -1058,6 +1058,49 @@ pub fn path_of_uri(uri: &str) -> Option<PathBuf> {
 /// when there is no `wl-paste`), then `Some(files, cut)` where the list is empty if the clipboard holds something else.
 static SYSTEM_CLIP: std::sync::Mutex<Option<(Vec<PathBuf>, bool)>> = std::sync::Mutex::new(None);
 
+/// The type of what else the clipboard holds that can become a file: a picture or a text.
+static CLIP_DATA: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Set at each change, for a view that wants to be drawn anew.
+static CLIP_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CLIP_WAKE: std::sync::Mutex<Option<Box<dyn Fn() + Send>>> = std::sync::Mutex::new(None);
+
+/// `wake` is called whenever the clipboard changes (and the watching starts).
+pub fn watch_clipboard(wake: impl Fn() + Send + 'static) {
+    if let Ok(mut g) = CLIP_WAKE.lock() {
+        *g = Some(Box::new(wake));
+    }
+    system_clip();
+}
+
+pub fn clipboard_changed() -> bool {
+    CLIP_CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The name a file made of the clipboard gets, by its type.
+fn data_name(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "Pasted image.png",
+        "image/jpeg" => "Pasted image.jpg",
+        "image/webp" => "Pasted image.webp",
+        _ => "Pasted text.txt",
+    }
+}
+
+/// Writes the clipboard's picture or text into a new file in `dir`.
+fn save_clip_data(dir: &Path, mime: &str) -> Result<PathBuf, String> {
+    let path = unique_path(dir, data_name(mime));
+    let out = fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| e.to_string())?;
+    // (a program that never hands over what it offered must not hang the window)
+    let kind = if mime.starts_with("image/") { mime } else { "text" };
+    let ran = std::process::Command::new("timeout").args(["8", "wl-paste", "-n", "-t", kind]).stdin(std::process::Stdio::null()).stdout(out).stderr(std::process::Stdio::null()).status();
+    let size = fs::metadata(&path).map_or(0, |m| m.len());
+    if !ran.as_ref().is_ok_and(|s| s.success()) || size == 0 {
+        let _ = fs::remove_file(&path);
+        return Err("the clipboard gave nothing".into());
+    }
+    Ok(path)
+}
+
 /// Follow the Wayland clipboard for files: one `wl-paste --watch` for the whole process, run on every change (no polling).
 /// Each change prints the file list (`x-special/gnome-copied-files` says copy or cut; a plain `text/uri-list` is a copy)
 /// and a 0x1e byte; a change to anything else prints just the byte.
@@ -1071,7 +1114,11 @@ fn system_clip() -> Option<(Vec<PathBuf>, bool)> {
             use std::io::Read;
             const SCRIPT: &str = "t=$(wl-paste -l 2>/dev/null); \
                 if echo \"$t\" | grep -qx x-special/gnome-copied-files; then wl-paste -n -t x-special/gnome-copied-files; \
-                elif echo \"$t\" | grep -qx text/uri-list; then echo copy; wl-paste -n -t text/uri-list; fi; printf '\\036'";
+                elif echo \"$t\" | grep -qx text/uri-list; then echo copy; wl-paste -n -t text/uri-list; \
+                elif echo \"$t\" | grep -qx image/png; then echo data image/png; \
+                elif echo \"$t\" | grep -qx image/jpeg; then echo data image/jpeg; \
+                elif echo \"$t\" | grep -qx image/webp; then echo data image/webp; \
+                elif echo \"$t\" | grep -q '^text/plain\\|^UTF8_STRING$'; then echo data text/plain; fi; printf '\\036'";
             let Ok(mut child) = std::process::Command::new("wl-paste").args(["--watch", "sh", "-c", SCRIPT]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn() else { return };
             let Some(mut out) = child.stdout.take() else { return };
             let (mut buf, mut chunk) = (Vec::new(), [0u8; 4096]);
@@ -1088,8 +1135,15 @@ fn system_clip() -> Option<(Vec<PathBuf>, bool)> {
                     let first = lines.next();
                     // the first line is the verb; a bare uri list was given the verb "copy" above
                     let files: Vec<PathBuf> = first.into_iter().chain(lines).filter(|l| !l.starts_with('#')).filter_map(path_of_uri).collect();
+                    if let Ok(mut g) = CLIP_DATA.lock() {
+                        *g = text.strip_prefix("data ").map(|m| m.trim().to_string());
+                    }
                     if let Ok(mut g) = SYSTEM_CLIP.lock() {
                         *g = Some((files, cut));
+                    }
+                    CLIP_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(wake) = CLIP_WAKE.lock().ok().as_ref().and_then(|g| g.as_ref()) {
+                        wake();
                     }
                 }
             }
@@ -1147,7 +1201,44 @@ impl Fm {
     }
 
     pub fn can_paste(&self) -> bool {
-        !self.pending().0.is_empty()
+        !self.pending().0.is_empty() || self.pending_data().is_some()
+    }
+
+    /// A picture or a text on the clipboard that a paste would make a file of (when there are no files to bring).
+    pub fn pending_data(&self) -> Option<String> {
+        if !self.pending().0.is_empty() {
+            return None;
+        }
+        CLIP_DATA.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// What "Paste" would do, as menus name it.
+    pub fn paste_label(&self) -> &'static str {
+        match self.pending_data() {
+            Some(m) if m.starts_with("image/") => "Paste Image as File",
+            Some(_) => "Paste Text as File",
+            None => "Paste",
+        }
+    }
+
+    /// The files a paste would bring, without pasting them.
+    pub fn clip_files(&self) -> Vec<PathBuf> {
+        self.pending().0
+    }
+
+    /// Makes a file in `dir` of the picture or text on the clipboard.
+    pub fn paste_data(&mut self, dir: &Path) -> Option<PathBuf> {
+        let mime = self.pending_data()?;
+        match save_clip_data(dir, &mime) {
+            Ok(p) => {
+                self.record(vec![Undo::Created(p.clone())]);
+                Some(p)
+            }
+            Err(e) => {
+                self.note = format!("Could not paste: {e}");
+                None
+            }
+        }
     }
 
     /// Keep a group of changes for Undo (and tell the views to reload).
@@ -1179,6 +1270,9 @@ impl Fm {
 
     /// Paste the clipboard into `dir`; returns the new paths.
     pub fn paste_into(&mut self, dir: &Path) -> Vec<PathBuf> {
+        if self.pending_data().is_some() {
+            return self.paste_data(dir).into_iter().collect();
+        }
         let mut group = Vec::new();
         let mut out = Vec::new();
         let (files, cut) = self.pending();
@@ -1326,6 +1420,14 @@ pub fn mounts() -> Vec<Mount> {
         let mut it = line.split_whitespace();
         let (Some(dev), Some(mp), Some(fs)) = (it.next(), it.next(), it.next()) else { continue };
         let mp = mp.replace("\\040", " ");
+        // a paired phone (memrium_link): never asked for its size, it may be out of reach; its photos get a row too
+        if fs == "fuse.memrium-link" {
+            let path = PathBuf::from(mp);
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            out.push(Mount { label: name.clone(), path: path.clone(), total: 0, free: 0 });
+            out.push(Mount { label: format!("Photos · {name}"), path: path.join("Photos"), total: 0, free: 0 });
+            continue;
+        }
         if !REAL.contains(&fs) || !dev.starts_with('/') || mp.starts_with("/nix/store") || mp.starts_with("/var/lib/docker") || !seen.insert(dev.to_string()) {
             continue;
         }
@@ -1342,7 +1444,39 @@ pub fn mounts() -> Vec<Mount> {
         };
         out.push(Mount { label, path: PathBuf::from(mp), total, free });
     }
+    // phones first: the sidebar shows as many devices as fit, and they were mounted last
+    out.sort_by_key(|m| !is_phone(&m.path));
     out
+}
+
+/// Whether a path is on a phone that memrium_link mounted.
+pub fn is_phone(path: &Path) -> bool {
+    path.components().any(|c| c.as_os_str() == "memrium-link")
+}
+
+/// Where memrium_link answers with the phone's own preview of a file on it: `<mount>/.thumbs/<path in the mount>`.
+pub fn phone_thumb(path: &Path) -> Option<PathBuf> {
+    let parts: Vec<_> = path.components().collect();
+    // .../memrium-link/<phone>/<rest>
+    let mount = parts.iter().position(|c| c.as_os_str() == "memrium-link")? + 2;
+    if parts.len() <= mount || parts[mount].as_os_str() == ".thumbs" {
+        return None;
+    }
+    let mut out: PathBuf = parts[..mount].iter().collect();
+    out.push(".thumbs");
+    out.extend(&parts[mount..]);
+    Some(out)
+}
+
+/// The sidebar's glyph of a mounted device.
+pub fn device_glyph(path: &Path) -> &'static str {
+    if !is_phone(path) {
+        "hard-drive"
+    } else if path.ends_with("Photos") {
+        "image"
+    } else {
+        "smartphone"
+    }
 }
 
 /// Mounted disks as entries: "Name (/mount) - 120 GB free of 450 GB".
@@ -1350,8 +1484,9 @@ pub fn drives() -> Vec<Entry> {
     let text = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
     let mut out = Vec::new();
     for m in mounts() {
+        let name = if is_phone(&m.path) { m.label.clone() } else { format!("{} ({}) - {} free of {}", m.label, m.path.display(), human_size(m.free), human_size(m.total)) };
         out.push(Entry {
-            name: format!("{} ({}) - {} free of {}", m.label, m.path.display(), human_size(m.free), human_size(m.total)),
+            name,
             path: m.path,
             is_dir: true,
             size: m.total,
@@ -1477,8 +1612,38 @@ pub fn mount_server(url: &str) -> Result<PathBuf, String> {
     String::from_utf8_lossy(&info.stdout).lines().find_map(|l| l.trim().strip_prefix("local path:").map(|p| PathBuf::from(p.trim()))).ok_or_else(|| "Connected, but the files are not reachable from here".to_string())
 }
 
+/// A drive that UDisks mounted for the user: a USB stick, a card.
+pub fn is_removable(p: &Path) -> bool {
+    p.starts_with("/run/media/") && p.components().count() > 4
+}
+
+/// The device mounted at `mp`, from the lines of `/proc/mounts`.
+fn device_at(mounts: &str, mp: &Path) -> Option<String> {
+    mounts.lines().find_map(|l| {
+        let mut it = l.split_whitespace();
+        let (dev, at) = (it.next()?, it.next()?);
+        (dev.starts_with("/dev/") && Path::new(&at.replace("\\040", " ")) == mp).then(|| dev.to_string())
+    })
+}
+
+/// Unmount a removable drive and, when nothing else on it is in use, switch it off so it can be pulled out.
+pub fn eject(p: &Path) -> Result<(), String> {
+    let device = device_at(&std::fs::read_to_string("/proc/mounts").unwrap_or_default(), p).ok_or("it is not mounted")?;
+    let run = |args: &[&str]| std::process::Command::new("udisksctl").args(args).arg("--no-user-interaction").stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string());
+    let out = run(&["unmount", "-b", &device])?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).lines().next().unwrap_or("it could not be unmounted").trim().to_string());
+    }
+    // (refused while another partition of the drive is mounted; the unmount stands)
+    let _ = run(&["power-off", "-b", &device]);
+    Ok(())
+}
+
 /// Let go of a server (a GVfs share or a FUSE mount of the user's).
 pub fn disconnect(p: &Path) -> Result<(), String> {
+    if is_removable(p) {
+        return eject(p);
+    }
     let run = |prog: &str, args: &[&str]| std::process::Command::new(prog).args(args).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string());
     let path = p.to_string_lossy().to_string();
     let out = if p.starts_with(gvfs_dir()) { run("gio", &["mount", "-u", &path])? } else { run("fusermount3", &["-u", &path]).or_else(|_| run("fusermount", &["-u", &path]))? };
@@ -1887,7 +2052,7 @@ mod tests {
 
     #[test]
     fn pictures_and_media_open_in_our_own_programs() {
-        for (file, program) in [("a.png", Some("memrium_view")), ("B.JPG", Some("memrium_view")), ("logo.svg", Some("memrium_view")), ("song.flac", Some("memrium_player")), ("movie.mkv", Some("memrium_player")), ("notes.txt", None), ("report.pdf", None), ("raw.dng", None)] {
+        for (file, program) in [("a.png", Some("memrium_view")), ("B.JPG", Some("memrium_view")), ("logo.svg", Some("memrium_view")), ("song.flac", Some("memrium_endorphin")), ("movie.mkv", Some("memrium_endorphin")), ("notes.txt", None), ("report.pdf", None), ("raw.dng", None)] {
             assert_eq!(own_opener(Path::new(file)), program, "{file}");
         }
     }

@@ -1,9 +1,11 @@
 //! `memrium_portal`: the xdg-desktop-portal backend of the desktop. It answers `org.freedesktop.impl.portal.FileChooser`
-//! (what every GTK, Qt and Electron program's "Open" and "Save" go through) by starting `memrium_files` as the dialog.
+//! (what every GTK, Qt and Electron program's "Open" and "Save" go through) by starting `memrium_files` as the dialog,
+//! and `Settings` (the buttons' side, light or dark; see `settings.rs`).
 //! It is started by the bus when the portal first asks (see `session/portal/`).
 
 mod grab;
 mod screencast;
+mod settings;
 mod stream;
 
 use std::collections::HashMap;
@@ -259,7 +261,9 @@ fn main() {
         return grab_test(args.get(2).map(String::as_str).unwrap_or("/tmp/grab.png"), args.get(3).map(String::as_str) == Some("window"));
     }
     let result: zbus::Result<()> = zbus::block_on(async {
-        let _conn = zbus::connection::Builder::session()?.name(BUS)?.serve_at(PATH, FileChooser)?.serve_at(PATH, screencast::ScreenCast::new())?.build().await?;
+        let (settings, state) = settings::Settings::new();
+        let conn = zbus::connection::Builder::session()?.name(BUS)?.serve_at(PATH, FileChooser)?.serve_at(PATH, screencast::ScreenCast::new())?.serve_at(PATH, settings)?.build().await?;
+        settings::watch(conn.clone(), PATH, state);
         std::future::pending::<()>().await;
         Ok(())
     });

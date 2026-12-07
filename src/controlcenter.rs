@@ -783,7 +783,7 @@ impl ControlCenter {
         match bat {
             Some((p, charging)) => {
                 self.glyph(fl, px + pad + 14.0, fy, 18.0, &bat_icon, ink, 0.9);
-                self.text(fl, &format!("{p}%{}", if charging { " · charging" } else { "" }), px + pad + 32.0, fy + 4.5, 12.5, false, ink, 0.9, Align::Left);
+                self.text(fl, &format!("{p}%{}", if self.sys.usb_c { " · USB-C" } else if charging { " · charging" } else { "" }), px + pad + 32.0, fy + 4.5, 12.5, false, ink, 0.9, Align::Left);
             }
             None => {
                 self.glyph(fl, px + pad + 14.0, fy, 18.0, "battery-charging", ink, 0.9);

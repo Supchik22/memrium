@@ -376,6 +376,13 @@ impl Widget for DockWidget {
                 DockIcon::Procedural(id, top, bot) => out.panels.push(Panel::icon(cx, cy, sz, *id, *top, *bot).shadow(0.22, 10.0, 4.0)),
                 DockIcon::App(cell) => crate::theme::push_app_icon(c.theme, &mut out.panels, cx, cy, sz, *cell, (0.20, 10.0, 4.0)),
             }
+            if e.item.asleep {
+                for p in &mut out.panels[before..] {
+                    p.tint[3] *= 0.45;
+                }
+                out.panels.push(Panel::solid(cx, cy, sz * 0.6, sz * 0.6, sz * 0.3, [0.08; 3], [0.08; 3]).flat().alpha(0.72));
+                out.panels.push(Panel::glyph(cx, cy, sz * 0.36, "moon", [1.0; 3], 0.95));
+            }
             if self.rainbow {
                 tint_icons(&mut out.panels[before..], rainbow(i, slots.len(), self.rainbow_sat));
             }

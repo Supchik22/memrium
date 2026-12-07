@@ -32,6 +32,8 @@ const M_MIN: u32 = 8004;
 const M_MAX: u32 = 8005;
 const M_FULL: u32 = 8006;
 const M_EDIT: u32 = 8007;
+const M_SLEEP: u32 = 8008;
+const M_WAKE: u32 = 8009;
 const M_WIN: u32 = 8100; // + index in the window list
 const M_DESK: u32 = 8200; // + desktop number
 
@@ -409,6 +411,12 @@ impl State {
                 items.push(MenuItem::new(M_FULL, "Fullscreen").icon("square"));
             }
             items.push(MenuItem::sep());
+            // (the shell's own windows are the compositor: nothing to freeze)
+            if self.app_asleep(&key) {
+                items.push(MenuItem::new(M_WAKE, "Wake Up").icon("sun"));
+            } else if wins.iter().all(|w| w.id < SHELL_FILES) {
+                items.push(MenuItem::new(M_SLEEP, "Hibernate").icon("moon"));
+            }
             items.push(MenuItem::new(M_CLOSE, if wins.len() > 1 { "Close All" } else { "Close" }).icon("x"));
         }
         items.push(MenuItem::sep());
@@ -425,7 +433,17 @@ impl State {
 
     pub fn dock_menu_command(&mut self, id: u32) {
         let Some((key, wins)) = self.dock_menu.clone() else { return };
+        // anything done to the windows of a sleeping program wakes it
+        if !matches!(id, M_SLEEP | M_PIN | M_EDIT) {
+            self.wake_app(&key);
+        }
         match id {
+            M_SLEEP => self.hibernate(&key),
+            M_WAKE => {
+                if let Some(w) = wins.last() {
+                    self.dock_focus_window(w.id);
+                }
+            }
             M_NEW => {
                 if let Some(app) = self.apps.iter().find(|a| a.id == key).cloned() {
                     self.launch_app(&app);
@@ -550,7 +568,7 @@ pub fn preview_items<'a>(
         let s = (c.thumb[2] / tw).min(c.thumb[3] / th);
         let (rw, rh) = (tw * s, th * s);
         let r = [c.thumb[0] + (c.thumb[2] - rw) / 2.0, c.thumb[1] + (c.thumb[3] - rh) / 2.0, rw, rh];
-        out.push(Item::Surface { tex, rect: r, clip: Some((r, 5.0)), frosted: false, alpha: f * if c.win.minimized { 0.55 } else { 1.0 }, veil: 1.0 });
+        out.push(Item::Surface { tex, rect: r, clip: Some((r, 5.0)), frosted: false, alpha: f * if c.win.minimized { 0.55 } else { 1.0 }, veil: 1.0, hole: None });
     }
     out
 }

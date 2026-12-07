@@ -14,7 +14,7 @@ let
     cat > $out/share/xdg-desktop-portal/portals/memrium.portal <<PORTAL
     [portal]
     DBusName=org.freedesktop.impl.portal.desktop.memrium
-    Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.ScreenCast
+    Interfaces=org.freedesktop.impl.portal.FileChooser;org.freedesktop.impl.portal.ScreenCast;org.freedesktop.impl.portal.Settings
     UseIn=Memrium
     PORTAL
     cat > $out/share/dbus-1/services/org.freedesktop.impl.portal.desktop.memrium.service <<SERVICE

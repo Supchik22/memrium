@@ -243,9 +243,9 @@ pub fn mark_panels(theme: &Theme, frame: [f32; 4], focused: bool, hover: Option<
         }
         if show_glyphs && !dot && mm.shape != ButtonShape::Bar && ph >= 8.5 {
             let name = match b {
-                Btn::Close => "x",
-                Btn::Minimize => "minus",
-                Btn::Maximize => "copy",
+                Btn::Close => "window-close",
+                Btn::Minimize => "window-minimize",
+                Btn::Maximize => "window-maximize",
             };
             out.push(Panel::glyph(cx, cy, (ph * 0.68).clamp(7.0, 12.0), name, glyph, 0.8 * alpha));
         }
@@ -622,15 +622,9 @@ pub fn frame_panels(theme: &Theme, frame: [f32; 4], focused: bool, maximized: bo
                     out.push(Panel::solid(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0, rect[2], rect[3], rr, c, c).flat().alpha(a));
                 }
                 let name = match b {
-                    Btn::Close => "x",
-                    Btn::Minimize => "minus",
-                    Btn::Maximize => {
-                        if maximized {
-                            "copy"
-                        } else {
-                            "square"
-                        }
-                    }
+                    Btn::Close => "window-close",
+                    Btn::Minimize => "window-minimize",
+                    Btn::Maximize => if maximized { "window-restore" } else { "window-maximize" },
                 };
                 let col = if close && is_h { [1.0; 3] } else { ink(theme.dark) };
                 out.push(Panel::glyph(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0, 11.0, name, col, if focused { 0.9 } else { 0.5 }));
@@ -652,15 +646,9 @@ pub fn frame_panels(theme: &Theme, frame: [f32; 4], focused: bool, maximized: bo
                 let wash = if theme.dark { [1.0; 3] } else { [0.0; 3] };
                 out.push(Panel::solid(bx, by, rect[2], rect[3], 12.0, wash, wash).flat().alpha(if is_h { 0.16 } else { 0.07 }));
                 let name = match b {
-                    Btn::Close => "x",
-                    Btn::Minimize => "minus",
-                    Btn::Maximize => {
-                        if maximized {
-                            "copy"
-                        } else {
-                            "square"
-                        }
-                    }
+                    Btn::Close => "window-close",
+                    Btn::Minimize => "window-minimize",
+                    Btn::Maximize => if maximized { "window-restore" } else { "window-maximize" },
                 };
                 out.push(Panel::glyph(bx, by, 11.0, name, ink(theme.dark), if focused { 0.9 } else { 0.5 }));
             }
@@ -684,16 +672,16 @@ pub fn frame_panels(theme: &Theme, frame: [f32; 4], focused: bool, maximized: bo
                 if b == Btn::Close {
                     let (top, bot) = if is_h { ([0.96, 0.52, 0.38], [0.80, 0.18, 0.10]) } else { ([0.86, 0.42, 0.32], [0.66, 0.14, 0.08]) };
                     out.push(Panel::solid(c, cy2, rect[2], rect[3], rr, top, bot).flat().alpha(if focused { 1.0 } else { 0.6 }));
-                    out.push(Panel::glyph(c, cy2, 12.0, "x", [1.0; 3], 1.0));
+                    out.push(Panel::glyph(c, cy2, 12.0, "window-close", [1.0; 3], 1.0));
                 } else {
                     let a = if is_h { 0.62 } else { 0.38 };
                     out.push(Panel::solid(c, cy2, rect[2], rect[3], rr, [1.0; 3], [0.78, 0.86, 0.96]).flat().alpha(a));
                     let name = if b == Btn::Minimize {
-                        "minus"
+                        "window-minimize"
                     } else if maximized {
-                        "copy"
+                        "window-restore"
                     } else {
-                        "square"
+                        "window-maximize"
                     };
                     out.push(Panel::glyph(c, cy2, 11.0, name, [0.05, 0.12, 0.25], 0.9));
                 }
@@ -815,16 +803,20 @@ fn custom_panels(theme: &Theme, frame: [f32; 4], focused: bool, maximized: bool,
             out.push(Panel::solid(bx, by, rect[2], rect[3], rad, c, c).flat().alpha(a));
         }
         let hover_glyph = if plate_always { glyph } else if close && is_h { [1.0; 3] } else { ink_c };
+        let lights = fs.colors == ButtonColors::Traffic;
         let name = match b {
-            Btn::Close => "x",
-            Btn::Minimize => "minus",
+            Btn::Close => if lights { "x" } else { "window-close" },
+            Btn::Minimize => if lights { "minus" } else { "window-minimize" },
             Btn::Maximize => {
-                if fs.colors == ButtonColors::Traffic && fs.shape == ButtonShape::Circle {
+                if lights && fs.shape == ButtonShape::Circle {
                     "plus"
-                } else if maximized {
-                    "copy"
                 } else {
-                    "square"
+                    match (maximized, lights) {
+                        (true, true) => "copy",
+                        (true, false) => "window-restore",
+                        (false, true) => "square",
+                        (false, false) => "window-maximize",
+                    }
                 }
             }
         };

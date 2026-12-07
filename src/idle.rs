@@ -9,11 +9,13 @@ pub struct IdlePrefs {
     pub lock_min: f32,
     pub screen_off_min: f32,
     pub suspend_min: f32,
+    /// lock the screen when the computer goes to sleep (the lid, the menu, the sleep key)
+    pub lock_on_sleep: bool,
 }
 
 impl Default for IdlePrefs {
     fn default() -> Self {
-        IdlePrefs { lock_min: 10.0, screen_off_min: 15.0, suspend_min: 0.0 }
+        IdlePrefs { lock_min: 10.0, screen_off_min: 15.0, suspend_min: 0.0, lock_on_sleep: true }
     }
 }
 
@@ -47,7 +49,7 @@ mod tests {
 
     #[test]
     fn steps_fire_in_order_and_once() {
-        let p = IdlePrefs { lock_min: 1.0, screen_off_min: 2.0, suspend_min: 0.0 };
+        let p = IdlePrefs { lock_min: 1.0, screen_off_min: 2.0, suspend_min: 0.0, ..Default::default() };
         assert_eq!(p.due(30.0, [false; 3]), None);
         assert_eq!(p.due(61.0, [false; 3]), Some(Step::Lock));
         assert_eq!(p.due(61.0, [true, false, false]), None);

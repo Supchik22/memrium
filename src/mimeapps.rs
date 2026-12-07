@@ -226,9 +226,9 @@ fn unescape(s: &str) -> String {
 /// The desktop's own programs and the types they open (they ship without desktop files).
 const OWN: [(&str, &str, &str, &str, &[&str]); 4] = [
     ("memrium_view", "memrium-view", "Memrium Pictures", "image-viewer", &["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/tiff", "image/vnd.microsoft.icon", "image/svg+xml"]),
-    ("memrium_player", "memrium-player", "Memrium Player", "multimedia-video-player", &["audio/*", "video/*"]),
+    ("memrium_endorphin", "memrium-endorphin", "Memrium Endorphin", "multimedia-video-player", &["audio/*", "video/*"]),
     ("memrium_archive", "memrium-archive", "Memrium Archive", "utilities-file-archiver", &["application/zip", "application/x-tar", "application/x-compressed-tar", "application/x-xz-compressed-tar", "application/x-bzip-compressed-tar", "application/x-zstd-compressed-tar", "application/gzip", "application/x-7z-compressed", "application/vnd.rar"]),
-    ("memrium_paint", "memrium-paint", "Memrium Paint", "applications-graphics", &["image/png", "image/jpeg", "image/bmp", "image/webp"]),
+    ("memrium_paint", "memrium-paint", "Memrium Paint", "memrium-paint", &["image/png", "image/jpeg", "image/bmp", "image/webp"]),
 ];
 
 fn parse(path: &Path, id: &str) -> Option<Handler> {

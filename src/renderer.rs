@@ -430,6 +430,8 @@ struct Globals {
     /// genie warp: the window's rect (x, y, w, h) and (progress, dock x, dock y, icon width)
     warp: [f32; 4],
     genie: [f32; 4],
+    /// liquid glass, finer settings (`theme::DropGlass::uniforms`)
+    drop: [[f32; 4]; 3],
     panels: [Panel; MAX_PANELS],
 }
 
@@ -445,6 +447,7 @@ struct Header {
     fade: [f32; 4],
     warp: [f32; 4],
     genie: [f32; 4],
+    drop: [[f32; 4]; 3],
 }
 
 /// Spectrum bands handed to live wallpapers, plus four levels (overall, bass, mids, treble).
@@ -618,7 +621,7 @@ pub enum Item<'a> {
     /// `clip` = optional (rect, corner radius) of the window shape it is cut to; `frosted` puts blurred
     /// glass behind translucent pixels.
     /// `veil` < 1 shows only that much of the picture, even where it is opaque: the (frosted) glass behind comes through.
-    Surface { tex: &'a SurfaceTex, rect: [f32; 4], clip: Option<([f32; 4], f32)>, frosted: bool, alpha: f32, veil: f32 },
+    Surface { tex: &'a SurfaceTex, rect: [f32; 4], clip: Option<([f32; 4], f32)>, frosted: bool, alpha: f32, veil: f32, hole: Option<[f32; 4]> },
     /// Panels that hardly ever change and sit under the windows (the desktop's icons). Drawn like a `Frame`, but once they
     /// have stayed the same for a frame they are painted into a texture of their own and only copied after that, so
     /// moving a window over them does not repaint every icon and label each frame.
@@ -876,6 +879,7 @@ pub struct Renderer {
     down_tex: Option<DownTex>,
     started: std::time::Instant,
     glass_adapt: f32,
+    drop_glass: crate::theme::DropGlass,
     /// corner smoothing of every rounded shape (the theme's `ui.corners`, `g.fade.y` in glass.wgsl)
     corners: f32,
 }
@@ -936,7 +940,7 @@ impl Renderer {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glass"),
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("glass.wgsl"), "\n", include_str!("icons.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}\n{}", include_str!("glass.wgsl"), chebrium::layer::DROP_WGSL, include_str!("icons.wgsl")).into()),
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[&bgl], push_constant_ranges: &[] });
         let pipe_v = |entry: &str, fmt: wgpu::TextureFormat, blend: Option<wgpu::BlendState>, exotic: bool, slim: bool| {
@@ -993,12 +997,12 @@ impl Renderer {
         };
         let wall = Self::make_tex(&device, w, h);
         let scene = Self::make_tex(&device, w, h);
-        let atlas_px = lucide::ATLAS_COLS * lucide::CELL;
+        let (atlas_w, atlas_h) = (lucide::ATLAS_COLS * lucide::CELL, lucide::ATLAS_ROWS * lucide::CELL);
         let atlas = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
                 label: Some("lucide atlas"),
-                size: wgpu::Extent3d { width: atlas_px, height: atlas_px, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d { width: atlas_w, height: atlas_h, depth_or_array_layers: 1 },
                 mip_level_count: lucide::MIPS,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -1106,6 +1110,7 @@ impl Renderer {
             down_tex: None,
             started: std::time::Instant::now(),
             glass_adapt: 0.0,
+            drop_glass: Default::default(),
             corners: 0.0,
         };
         r.rebuild_groups();
@@ -1234,7 +1239,7 @@ impl Renderer {
         for (i, m) in self.mips.iter().enumerate() {
             // this level's size goes in as the "screen" so the fragment shader can address its texels
             let slot = MIP_SLOT0 + 1 + i as u64;
-            let header = Header { res: [m.size.0 as f32, m.size.1 as f32], count: 0, scale: 1.0, flags: [0; 4], grid: [0.0; 4], fade: [1.0; 4], warp: [0.0; 4], genie: [0.0; 4] };
+            let header = Header { res: [m.size.0 as f32, m.size.1 as f32], count: 0, scale: 1.0, flags: [0; 4], grid: [0.0; 4], fade: [1.0; 4], warp: [0.0; 4], genie: [0.0; 4], drop: [[0.0; 4]; 3] };
             self.queue.write_buffer(&self.ubuf, slot * slot_stride(), bytemuck::bytes_of(&header));
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("blur pyramid"),
@@ -1296,6 +1301,13 @@ impl Renderer {
             self.touch();
         }
         self.glass_adapt = a;
+    }
+
+    pub fn set_drop_glass(&mut self, d: crate::theme::DropGlass) {
+        if d != self.drop_glass {
+            self.touch();
+        }
+        self.drop_glass = d;
     }
 
     pub fn set_wallpaper(&mut self, img: Option<&image::RgbaImage>) {
@@ -1378,8 +1390,9 @@ impl Renderer {
             return Ok(());
         };
         let code = format!(
-            "{}\n{}\n{}\n{}\n@fragment\nfn fs_live(in: VOut) -> @location(0) vec4<f32> {{\n    let uv = in.px / g.res;\n    return vec4(live_wall(uv, bitcast<f32>(g.flags.y), g.res.x / g.res.y), 1.0);\n}}\n",
+            "{}\n{}\n{}\n{}\n{}\n@fragment\nfn fs_live(in: VOut) -> @location(0) vec4<f32> {{\n    let uv = in.px / g.res;\n    return vec4(live_wall(uv, bitcast<f32>(g.flags.y), g.res.x / g.res.y), 1.0);\n}}\n",
             include_str!("glass.wgsl"),
+            chebrium::layer::DROP_WGSL,
             include_str!("icons.wgsl"),
             AUDIO_WGSL,
             src
@@ -2001,7 +2014,7 @@ impl Renderer {
         let n = panels.len().min(MAX_PANELS);
         // (the wallpaper pass reads its view from `grid`, which only the binned draws use otherwise)
         let grid = if slot == 0 { self.wall_view } else { [0.0; 4] };
-        let mut header = Header { res: self.size, count: n as u32, scale: self.scale, flags: [self.has_image as u32, self.started.elapsed().as_secs_f32().to_bits(), self.glass_adapt.to_bits(), 0], grid, fade: [self.fade.get(), self.corners, 0.0, 0.0], warp: self.warp.get(), genie: self.genie.get() };
+        let mut header = Header { res: self.size, count: n as u32, scale: self.scale, flags: [self.has_image as u32, self.started.elapsed().as_secs_f32().to_bits(), self.glass_adapt.to_bits(), 0], grid, fade: [self.fade.get(), self.corners, 0.0, 0.0], warp: self.warp.get(), genie: self.genie.get(), drop: self.drop_glass.uniforms() };
         if let Some(bb) = bbox.filter(|_| n > 6) {
             let (x0, y0) = (bb[0].max(0.0), bb[1].max(0.0));
             let tx = (((bb[2].min(self.size[0]) - x0) / TILE_PX).ceil() as usize).max(1);
@@ -2377,7 +2390,7 @@ impl Renderer {
                         draws.push((true, None, Self::offsets(slot), sc, tier_of(panels)));
                     }
                 }
-                Item::Surface { tex, rect, clip, frosted, alpha, veil } => {
+                Item::Surface { tex, rect, clip, frosted, alpha, veil, hole } => {
                     if *alpha < 0.005 {
                         continue;
                     }
@@ -2394,6 +2407,10 @@ impl Renderer {
                         p.params[0] = *r;
                         p.color2 = [c[0] + c[2] / 2.0, c[1] + c[3] / 2.0, c[2] / 2.0, c[3] / 2.0];
                         p.extra[0] = 1.0;
+                    }
+                    if let Some(h) = hole {
+                        p.params[1] += 4.0;
+                        p.tint = [h[0] + h[2] / 2.0, h[1] + h[3] / 2.0, h[2] / 2.0, h[3] / 2.0];
                     }
                     self.fade.set(*alpha);
                     self.write_slot(slot, &[p]);
@@ -2951,7 +2968,7 @@ mod tests {
         off.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let _ = off.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("glass"),
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("glass.wgsl"), "\n", include_str!("icons.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}\n{}", include_str!("glass.wgsl"), chebrium::layer::DROP_WGSL, include_str!("icons.wgsl")).into()),
         });
         let err = pollster::block_on(off.device.pop_error_scope());
         assert!(err.is_none(), "{err:?}");

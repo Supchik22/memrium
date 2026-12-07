@@ -35,11 +35,20 @@ pub struct SysInfo {
     pub brightness: Option<f32>,
     /// (percent, charging)
     pub battery: Option<(u8, bool)>,
+    /// the machine is fed by a USB-C adapter, which may give less power than its own charger
+    pub usb_c: bool,
+    /// watts flowing into (charging) or out of (discharging) the battery; `None` when the driver reports no power
+    pub power_w: Option<f32>,
     /// how much of its design capacity the battery still holds, percent
     pub health: Option<u8>,
     /// the power profile (`power-saver`, `balanced`, `performance`) and the ones this machine offers
     pub profile: Option<String>,
     pub profiles: Vec<String>,
+    /// how the battery is charged (`Standard`, `Fast`, `Long_Life`, as the kernel names them) and the ways it offers
+    pub charge: Option<String>,
+    pub charge_types: Vec<String>,
+    /// whether the default microphone is muted
+    pub mic_muted: Option<bool>,
 }
 
 /// Something to do to the machine.
@@ -51,6 +60,9 @@ pub enum Cmd {
     SetBluetooth(bool),
     SetBrightness(f32),
     SetProfile(String),
+    /// one of `SysInfo::charge_types`
+    SetCharge(String),
+    ToggleMicMute,
     /// a PipeWire node (a device, an app's stream) to this volume; a node to be the default output
     SetNodeVolume(u32, f32),
     SetDefaultSink(u32),
@@ -139,7 +151,13 @@ fn worker(shared: Arc<Mutex<SysInfo>>, rx: Receiver<Cmd>, watching: Arc<std::syn
         }
         let mut info = shared.lock().map(|g| g.clone()).unwrap_or_default();
         info.battery = read_battery();
+        info.power_w = read_battery_power();
+        info.usb_c = read_usb_c(Path::new("/sys/class/power_supply"), Path::new(CHARGER_FILE));
         info.health = read_health();
+        match read_charge(Path::new(SUPPLIES)) {
+            Some((_, now, all)) => (info.charge, info.charge_types) = (Some(now), all),
+            None => (info.charge, info.charge_types) = (None, Vec::new()),
+        }
         info.brightness = read_brightness();
         let slow = if watching.load(std::sync::atomic::Ordering::Relaxed) { SLOW } else { SLOW_UNWATCHED };
         if force || last_slow.elapsed() >= slow {
@@ -148,6 +166,7 @@ fn worker(shared: Arc<Mutex<SysInfo>>, rx: Receiver<Cmd>, watching: Arc<std::syn
                 info.volume = Some(v);
                 info.muted = m;
             }
+            info.mic_muted = run_out("wpctl", &["get-volume", "@DEFAULT_AUDIO_SOURCE@"]).and_then(|o| parse_volume(&o)).map(|(_, m)| m);
             info.profile = run_out("powerprofilesctl", &["get"]).map(|o| o.trim().to_string()).filter(|p| !p.is_empty());
             info.profiles = match (&info.profile, &profiles) {
                 (None, _) => Vec::new(),
@@ -182,7 +201,14 @@ fn run(cmd: &Cmd) {
         Cmd::SetVolume(v) => quiet("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &format!("{:.2}", v.clamp(0.0, 1.5))]),
         Cmd::ToggleMute => quiet("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]),
         Cmd::SetWifi(on) => quiet("nmcli", &["radio", "wifi", if *on { "on" } else { "off" }]),
-        Cmd::SetBluetooth(on) => quiet("bluetoothctl", &["power", if *on { "on" } else { "off" }]),
+        Cmd::SetBluetooth(on) => {
+            // blocked (airplane mode, or left off by another desktop), the adapter refuses to be switched on
+            if *on {
+                quiet("rfkill", &["unblock", "bluetooth"]);
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            quiet("bluetoothctl", &["power", if *on { "on" } else { "off" }]);
+        }
         Cmd::SetBrightness(v) => {
             if let Some((dev, max)) = backlight() {
                 let value = ((v.clamp(0.02, 1.0)) * max as f32).round() as u32;
@@ -191,6 +217,8 @@ fn run(cmd: &Cmd) {
             }
         }
         Cmd::SetProfile(name) => quiet("powerprofilesctl", &["set", name]),
+        Cmd::SetCharge(kind) => set_charge(Path::new(SUPPLIES), kind),
+        Cmd::ToggleMicMute => quiet("wpctl", &["set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle"]),
         Cmd::SetNodeVolume(id, v) => quiet("wpctl", &["set-volume", &id.to_string(), &format!("{:.2}", v.clamp(0.0, 1.5))]),
         Cmd::SetDefaultSink(id) => quiet("wpctl", &["set-default", &id.to_string()]),
         Cmd::Net(args) => quiet("nmcli", &args.iter().map(String::as_str).collect::<Vec<_>>()),
@@ -225,6 +253,89 @@ fn read_health() -> Option<u8> {
         }
     }
     None
+}
+
+const SUPPLIES: &str = "/sys/class/power_supply";
+
+/// The `charge_types` file of the first battery that has one: (path, the type in use, all types). The kernel writes
+/// them on one line with the one in use in brackets: `[Fast] Standard Long_Life`.
+fn read_charge(supplies: &Path) -> Option<(std::path::PathBuf, String, Vec<String>)> {
+    std::fs::read_dir(supplies).ok()?.flatten().find_map(|e| {
+        let file = e.path().join("charge_types");
+        let (now, all) = parse_charge_types(&std::fs::read_to_string(&file).ok()?)?;
+        Some((file, now, all))
+    })
+}
+
+pub fn parse_charge_types(line: &str) -> Option<(String, Vec<String>)> {
+    let mut now = None;
+    let all: Vec<String> = line
+        .split_whitespace()
+        .map(|w| match w.strip_prefix('[').and_then(|w| w.strip_suffix(']')) {
+            Some(w) => {
+                now = Some(w.to_string());
+                w.to_string()
+            }
+            None => w.to_string(),
+        })
+        .collect();
+    Some((now?, all))
+}
+
+/// What a charging type is called on screen.
+pub fn charge_label(kind: &str) -> &'static str {
+    match kind {
+        "Long_Life" => "Long life",
+        "Fast" => "Rapid",
+        "Standard" => "Standard",
+        _ => "Other",
+    }
+}
+
+/// One line saying what a charging type does.
+pub fn charge_note(kind: &str) -> &'static str {
+    match kind {
+        "Long_Life" => "Stops charging before full: the battery ages more slowly.",
+        "Fast" => "Charges as quickly as it can: more heat and wear.",
+        _ => "Charges to full at the normal rate.",
+    }
+}
+
+/// The types in the order they are offered: the one that spares the battery first, then normal, then rapid.
+pub fn charge_order(all: &[String]) -> Vec<String> {
+    let mut v: Vec<String> = all.to_vec();
+    v.sort_by_key(|k| match k.as_str() {
+        "Long_Life" => 0,
+        "Standard" => 1,
+        "Fast" => 2,
+        _ => 3,
+    });
+    v
+}
+
+/// The kernel's file belongs to root. In turn: write it (when the system lets this user), start the unit of the Memrium
+/// NixOS module (allowed without a password to the person at the seat), or ask for the administrator's password. On its
+/// own thread: the password dialog may stay open for a long time.
+fn set_charge(supplies: &Path, kind: &str) {
+    let Some((file, now, all)) = read_charge(supplies) else { return };
+    if now == kind || !all.iter().any(|k| k == kind) {
+        return;
+    }
+    if std::fs::write(&file, kind).is_ok() {
+        return;
+    }
+    let kind = kind.to_string();
+    let _ = std::thread::Builder::new().name("charge".into()).spawn(move || {
+        let ran = |c: &mut Command| c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+        let unit = format!("memrium-charge-{}.service", kind.to_ascii_lowercase().replace('_', "-"));
+        if ran(Command::new("systemctl").args(["--no-ask-password", "start", &unit])) {
+            return;
+        }
+        // (`kind` is one of the words the kernel itself listed)
+        if !ran(Command::new("pkexec").args(["/bin/sh", "-c", "printf %s \"$1\" > \"$2\"", "sh", &kind]).arg(&file)) {
+            eprintln!("battery: the charging type was not changed to {kind}");
+        }
+    });
 }
 
 /// `Volume: 0.45` or `Volume: 0.45 [MUTED]`
@@ -266,6 +377,23 @@ fn read_num(path: &Path) -> Option<u32> {
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
+/// Battery power in watts: `power_now` (µW), or current x voltage when the driver gives those instead.
+fn read_battery_power() -> Option<f32> {
+    for entry in std::fs::read_dir("/sys/class/power_supply").ok()?.flatten() {
+        let p = entry.path();
+        if std::fs::read_to_string(p.join("type")).ok()?.trim() != "Battery" {
+            continue;
+        }
+        let num = |n: &str| std::fs::read_to_string(p.join(n)).ok()?.trim().parse::<f64>().ok();
+        let micro_w = match num("power_now") {
+            Some(w) if w > 0.0 => w,
+            _ => num("current_now").zip(num("voltage_now")).map_or(0.0, |(i, v)| i * v / 1e6),
+        };
+        return (micro_w > 0.0).then(|| (micro_w / 1e6) as f32);
+    }
+    None
+}
+
 fn read_battery() -> Option<(u8, bool)> {
     for entry in std::fs::read_dir("/sys/class/power_supply").ok()?.flatten() {
         let p = entry.path();
@@ -277,6 +405,24 @@ fn read_battery() -> Option<(u8, bool)> {
         return Some((percent, matches!(status.trim(), "Charging" | "Full")));
     }
     None
+}
+
+/// Written by a root helper on machines whose firmware hides the USB-C charger behind a plain `Mains` supply (Lenovo LOQ:
+/// EC bit TCAD); holds `usb-c` or `mains`.
+pub const CHARGER_FILE: &str = "/run/memrium/charger";
+
+/// Whether a USB-C adapter feeds the machine: the helper's file when there is one, otherwise an online USB supply of the
+/// system (UCSI/PD ports), not a device's own battery.
+pub fn read_usb_c(supplies: &Path, charger_file: &Path) -> bool {
+    if let Ok(s) = std::fs::read_to_string(charger_file) {
+        return s.trim() == "usb-c";
+    }
+    let Ok(dir) = std::fs::read_dir(supplies) else { return false };
+    dir.flatten().any(|e| {
+        let p = e.path();
+        let read = |f: &str| std::fs::read_to_string(p.join(f)).map(|s| s.trim().to_string()).unwrap_or_default();
+        read("type") == "USB" && read("online") == "1" && read("scope") != "Device"
+    })
 }
 
 /// (device name, max brightness) of the first backlight
@@ -298,6 +444,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_usb_c_charger_is_seen_from_the_helper_file_or_an_online_usb_supply() {
+        let dir = std::env::temp_dir().join(format!("memrium-usbc-{}", std::process::id()));
+        let port = dir.join("ucsi-source-psy-USBC000:001");
+        std::fs::create_dir_all(&port).unwrap();
+        std::fs::write(port.join("type"), "USB\n").unwrap();
+        std::fs::write(port.join("online"), "0\n").unwrap();
+        let file = dir.join("charger");
+        assert!(!read_usb_c(&dir, &file), "an idle port is not a charger");
+        std::fs::write(port.join("online"), "1\n").unwrap();
+        assert!(read_usb_c(&dir, &file));
+        std::fs::write(&file, "mains\n").unwrap();
+        assert!(!read_usb_c(&dir, &file), "the helper's word wins");
+        std::fs::write(&file, "usb-c\n").unwrap();
+        std::fs::write(port.join("online"), "0\n").unwrap();
+        assert!(read_usb_c(&dir, &file));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn the_profiles_are_read_from_the_list() {
         let out = "  performance:\n    CpuDriver: amd\n\n* balanced:\n    CpuDriver: amd\n\n  power-saver:\n    CpuDriver: amd\n";
         assert_eq!(parse_profiles(out), vec!["performance", "balanced", "power-saver"]);
@@ -315,6 +480,28 @@ mod tests {
         assert_eq!(parse_active_ssid("no:Cafe\nyes:Home\\:5G\nno:Other\n"), Some("Home:5G".into()));
         assert_eq!(parse_active_ssid("no:Cafe\n"), None);
         assert_eq!(parse_active_ssid("yes:\n"), None);
+    }
+
+    #[test]
+    fn charging_types() {
+        let (now, all) = parse_charge_types("[Fast] Standard Long_Life\n").unwrap();
+        assert_eq!((now.as_str(), all.len()), ("Fast", 3));
+        assert_eq!(charge_order(&all), ["Long_Life", "Standard", "Fast"]);
+        assert_eq!(parse_charge_types("Fast Standard"), None);
+    }
+
+    #[test]
+    fn charging_type_is_written_only_when_offered() {
+        let dir = std::env::temp_dir().join(format!("memrium-charge-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("BAT0")).unwrap();
+        let file = dir.join("BAT0/charge_types");
+        std::fs::write(&file, "[Fast] Standard Long_Life").unwrap();
+        set_charge(&dir, "Nonsense");
+        set_charge(&dir, "Fast");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "[Fast] Standard Long_Life");
+        set_charge(&dir, "Long_Life");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Long_Life");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

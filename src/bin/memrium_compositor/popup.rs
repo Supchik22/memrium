@@ -27,6 +27,7 @@ pub enum PopKind {
 #[derive(Clone, Debug)]
 pub enum Act {
     SetProfile(String),
+    SetCharge(String),
     ToggleBlock,
     /// a PipeWire node (a device or an app's stream) to this volume
     NodeVolume(u32, f32),
@@ -252,6 +253,10 @@ impl State {
                 self.sys.profile = Some(name.clone());
                 self.sys_watcher.send(Cmd::SetProfile(name));
             }
+            Act::SetCharge(kind) => {
+                self.sys.charge = Some(kind.clone());
+                self.sys_watcher.send(Cmd::SetCharge(kind));
+            }
             Act::ToggleBlock => self.manual_block = !self.manual_block,
             Act::NodeVolume(id, v) => self.sys_watcher.send(Cmd::SetNodeVolume(id, v)),
             Act::DefaultSink(id) => self.sys_watcher.send(Cmd::SetDefaultSink(id)),
@@ -272,6 +277,8 @@ impl State {
             }
             Act::ClipPin(id) => self.clipboard.toggle_pin(id),
             Act::ClipDelete(id) => self.clipboard.delete(id),
+            // (the switch of the Bluetooth card: the same way as the other switches, which lifts a block first)
+            Act::Bluetooth(args) if args == ["power", "on"] => self.sys_watcher.send(Cmd::SetBluetooth(true)),
             Act::Bluetooth(args) => {
                 std::thread::spawn(move || {
                     let _ = std::process::Command::new("bluetoothctl").args(&args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();

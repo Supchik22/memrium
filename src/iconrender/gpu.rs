@@ -61,6 +61,9 @@ struct Params {
     // the rows the layer being drawn covers: its first row and how many (for the gradient of the translucency)
     tr_top: f32,
     tr_span: f32,
+    hue_mix: f32,
+    edge_dark: f32,
+    inner_dark: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -294,6 +297,9 @@ impl Job {
             see_through: if glass { TRANSLUCENT_FADE * g.translucency } else { 0.0 },
             tr_top: self.layer_rows[0],
             tr_span: (self.layer_rows[1] - self.layer_rows[0]).max(1.0),
+            hue_mix: tune.hue_mix,
+            edge_dark: tune.edge_dark,
+            inner_dark: tune.inner_dark,
             glow: g.glow,
             shadow_amount: g.shadow_amount,
             bevel: g.bevel,

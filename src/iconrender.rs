@@ -322,6 +322,9 @@ fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// how hard the screened edge light works: the power of (1 - colour) is 1 + this * light
+const HUE_GAIN: f32 = 16.0;
+
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -500,6 +503,10 @@ pub struct Renderer {
     masks: HashMap<(u8, u32, u32), Arc<Vec<f32>>>,
     /// pictures of the plate alone (on nothing), as the processor draws them
     plates: Vec<(PlateKey, Arc<Buf>)>,
+    /// the dark look is being drawn from the settings of another look
+    in_dark: bool,
+    /// draw 3D objects roughly, as the editor does while something is dragged
+    pub draft: bool,
     /// the colour of the icon being drawn, when its plate is to be of that colour (`GlassTune::dress`)
     own: Option<[f32; 3]>,
     /// the icon being drawn is a folder or a file (`IconContext::is_object`): its layers are not dressed
@@ -576,6 +583,14 @@ pub struct GlassTune {
     /// the glass edge of the phone's launcher (`edge_glow`), over the finished picture: a light rim along the plate's
     /// outline, strongest where it faces the light, and a faint bevel inside it (0 adds nothing)
     pub edge_glow: f32,
+    /// 0: the edge light is white added to the glass; 1: it is a screen by a power, which keeps the glass's own colour
+    /// (a purple plate gets a pink line, not a white one: the hue of the light follows the glass, as on macOS Tahoe)
+    pub hue_mix: f32,
+    /// the edges that face away from the light get a darker, deeper line (a power of the colour: it darkens green more
+    /// than red, so purple gets purpler); 0 adds nothing
+    pub edge_dark: f32,
+    /// the glass gets deeper in its own colour (a power of it) all along its edge, inside it; 0 adds nothing
+    pub inner_dark: f32,
 }
 
 /// How a clear icon is made: its symbol and its plate. The colours of the artwork go in all but `Colour`.
@@ -708,7 +723,7 @@ impl GlassTune {
     /// the settings that change nothing: every factor 1, nothing added
     const NEUTRAL: GlassTune = GlassTune {
         specular: 1.0, blur: 1.0, refraction: 1.0, translucency: 1.0, shadow: 1.0, light: 231.5, shadow_dist: 1.0, shadow_soft: 1.0, corner: 1.0, sharp: 1.0, colour_clear: false,
-        bevel: 0.0, bevel_width: 1.0, inner_shadow: 0.0, glow: 0.0, rim: 1.0, sheen: 1.0, edge_line: 1.0, edge_width: 1.0, edge_sharp: 1.0, lens_width: 1.0, dispersion: 1.0, inner_bend: 1.0, soft_light: 1.0, plate: Shape::Squircle, clear: ClearStyle::Frost, dress: true, edge_glow: 0.0,
+        bevel: 0.0, bevel_width: 1.0, inner_shadow: 0.0, glow: 0.0, rim: 1.0, sheen: 1.0, edge_line: 1.0, edge_width: 1.0, edge_sharp: 1.0, lens_width: 1.0, dispersion: 1.0, inner_bend: 1.0, soft_light: 1.0, plate: Shape::Squircle, clear: ClearStyle::Frost, dress: true, edge_glow: 0.0, hue_mix: 0.0, edge_dark: 0.0, inner_dark: 0.0,
     };
 }
 
@@ -772,6 +787,7 @@ impl GlassTune {
             clear,
             dress: at(26, 1.0) > 0.5,
             edge_glow: at(27, t.edge_glow),
+            hue_mix: at(28, n.hue_mix), edge_dark: at(29, n.edge_dark), inner_dark: at(30, n.inner_dark),
             specular: at(0, t.specular), blur: at(1, t.blur), refraction: at(2, t.refraction), translucency: at(3, t.translucency), shadow: at(4, t.shadow),
             light: at(5, t.light), shadow_dist: at(6, t.shadow_dist), shadow_soft: at(7, t.shadow_soft), corner: at(8, t.corner), sharp: at(9, t.sharp),
             colour_clear: clear == ClearStyle::Colour,
@@ -782,7 +798,11 @@ impl GlassTune {
     }
 
     pub fn save(&self) {
-        let path = GlassTune::path();
+        self.save_to(&GlassTune::path());
+    }
+
+    /// Writes the tuning to `path` (the same file format as the saved tuning).
+    pub fn save_to(&self, path: &std::path::Path) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -790,7 +810,7 @@ impl GlassTune {
             self.specular, self.blur, self.refraction, self.translucency, self.shadow, self.light, self.shadow_dist, self.shadow_soft, self.corner, self.sharp,
             self.colour_clear as u8 as f32, self.plate.code() as f32, self.bevel, self.bevel_width, self.inner_shadow, self.glow, self.rim, self.sheen,
             self.edge_line, self.lens_width, self.dispersion, self.inner_bend, self.soft_light, self.edge_width, self.edge_sharp,
-            self.clear.code() as f32, self.dress as u8 as f32, self.edge_glow,
+            self.clear.code() as f32, self.dress as u8 as f32, self.edge_glow, self.hue_mix, self.edge_dark, self.inner_dark,
         ];
         let _ = std::fs::write(path, v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" ") + "\n");
     }
@@ -1025,6 +1045,9 @@ impl Renderer {
             let (top, bottom) = (c.map(|v| mix(v, 1.0, 0.80)), c.map(|v| mix(v, 1.0, 0.62)));
             b = Background { fill: FillKind::Gradient, top, bottom, glass: Glass { specular: 0.6, ..b.glass }, ..b };
         }
+        if (app == Appearance::Dark || self.in_dark) && is_black_plate(&b) {
+            b = auto_background(self.tint())(Appearance::Dark, &b);
+        }
         Background { shape: self.tune.plate, ..b }
     }
 
@@ -1050,7 +1073,10 @@ impl Renderer {
             let (from, by_icon) = doc.source(app);
             if by_icon || from != app {
                 self.tint_by_icon = by_icon;
+                // (a dark look borrowed from another one still gets the one black plate)
+                self.in_dark = app == Appearance::Dark;
                 let img = self.render_as(doc, from, n);
+                self.in_dark = false;
                 self.tint_by_icon = false;
                 return img;
             }
@@ -1115,7 +1141,8 @@ impl Renderer {
         }
         // (the tests check the sums of the processor's version)
         let mut img = None;
-        if !self.cpu && !cfg!(test) {
+        // (3D objects are traced on the processor)
+        if !self.cpu && !cfg!(test) && !doc.layers().iter().any(|l| matches!(&l.kind, Kind::Layer(l) if crate::solid::Solid::is(&l.svg))) {
             img = gpu::render(self, doc, app, n);
         }
         let mut img = match img {
@@ -1214,6 +1241,7 @@ impl Renderer {
         let n = accum.n;
         let nf = n as f32;
         match &node.kind {
+            Kind::Layer(layer) if crate::solid::Solid::is(&layer.svg) => self.draw_solid(layer, &p, app, accum, place, mask),
             Kind::Layer(layer) => {
                 // the drawing is made at the size it is shown, and put in place by whole pixels, so that scaling it up
                 // does not blur it
@@ -1241,6 +1269,94 @@ impl Renderer {
                 let moved = transform(&inner, p.scale * place.scale, [p.offset[0] * nf * place.scale + place.off[0], p.offset[1] * nf * place.scale + place.off[1]]);
                 let own = if combined { p } else { Props { glass: Glass { enabled: false, ..p.glass }, ..p } };
                 composite(accum, moved, &own, mask, &self.tune);
+            }
+        }
+    }
+
+    /// A layer that is a 3D object (`crate::solid`): traced with what is drawn so far as the ground under it, then put on
+    /// with its soft shadow.
+    fn draw_solid(&mut self, layer: &Layer, p: &Props, app: Appearance, accum: &mut Buf, place: Place, mask: Option<&[f32]>) {
+        use crate::solid;
+        let Some(mut s) = solid::Solid::from_svg(&layer.svg) else { return };
+        if app.is_tinted() {
+            let t = self.tint_override.unwrap_or_else(|| self.tint());
+            // (the parts keep how much lighter or darker than the object they are)
+            let lum = |c: [f32; 3]| (c[0] + c[1] + c[2]) / 3.0;
+            let base = lum(s.colour).max(0.05);
+            for part in &mut s.parts {
+                let k = lum(part.colour) / base;
+                part.colour = if k >= 1.0 { let w = ((k - 1.0) / k).min(1.0); t.map(|v| v + (1.0 - v) * w) } else { t.map(|v| v * k) };
+            }
+            s.colour = t;
+        } else if app.is_clear() {
+            let grey = |c: [f32; 3]| [(c[0] + c[1] + c[2]) / 3.0; 3];
+            s.colour = grey(s.colour);
+            for part in &mut s.parts {
+                part.colour = grey(part.colour);
+            }
+        }
+        let n = accum.n;
+        let nf = n as f32;
+        let k = p.scale * place.scale;
+        let centre = [nf / 2.0 + p.offset[0] * nf * place.scale + place.off[0], nf / 2.0 + p.offset[1] * nf * place.scale + place.off[1]];
+        let samples = if self.draft { 0 } else if n <= 128 { 3 } else { 2 };
+        let view = solid::View { centre, unit: nf * k * 0.43, samples, plate: [nf * PLATE_MARGIN, nf * (1.0 - PLATE_MARGIN)] };
+        let ground = solid::Image { n, pixels: (0..n * n).map(|i| [accum.c[0][i], accum.c[1][i], accum.c[2][i], accum.c[3][i]]).collect() };
+        // (the same object on the same ground is the same picture: the editor draws the icon again for every change)
+        let key = hash_of(&[
+            &|h| layer.svg.hash(h),
+            &|h| (s.colour.map(f32::to_bits), centre.map(f32::to_bits), view.unit.to_bits(), samples).hash(h),
+            &|h| ground.pixels.iter().for_each(|p| p.map(f32::to_bits).hash(h)),
+        ]);
+        static KEPT: std::sync::Mutex<Vec<(u64, Arc<solid::Shot>)>> = std::sync::Mutex::new(Vec::new());
+        let kept = KEPT.lock().unwrap().iter().find(|k| k.0 == key).map(|k| k.1.clone());
+        let shot = kept.unwrap_or_else(|| {
+            let shot = Arc::new(solid::render(&s, &solid::Ground::new(&ground), &view));
+            let mut all = KEPT.lock().unwrap();
+            if all.len() >= 24 {
+                all.remove(0);
+            }
+            all.push((key, shot.clone()));
+            shot
+        });
+        let out = &shot.image;
+        let Some(bb) = bounds(&out.pixels.iter().map(|p| p[3]).collect::<Vec<f32>>(), n) else { return };
+        // with the layer's glass on, the object is put on as any flat layer is: its shadow, rim and the rest are the
+        // glass's, the same as on the other layers of the icon
+        if p.glass.enabled {
+            let mut buf = Buf::new(n);
+            for (i, q) in out.pixels.iter().enumerate() {
+                for c in 0..4 {
+                    buf.c[c][i] = q[c];
+                }
+            }
+            composite(accum, buf, p, mask, &self.tune);
+            return;
+        }
+        // the shadow it casts on what is under it (traced: soft away from the object, dark where it touches)
+        // (the glass tuning's shadow is for flat layers: an object's own shadow only follows it a little)
+        let strength = if self.flat { 0.0 } else { 0.25 + 0.25 * self.tune.shadow.clamp(0.0, 1.0) } * p.opacity;
+        for (i, sh) in shot.shadow.iter().enumerate() {
+            if sh[0] >= 0.999 && sh[1] >= 0.999 && sh[2] >= 0.999 {
+                continue;
+            }
+            let m = strength * mask.map_or(1.0, |m| m[i]);
+            for c in 0..3 {
+                accum.c[c][i] *= (1.0 - (1.0 - sh[c]) * m).clamp(0.0, 1.0);
+            }
+        }
+        for y in bb.y0..bb.y1 {
+            for x in bb.x0..bb.x1 {
+                let i = y * n + x;
+                let m = p.opacity * mask.map_or(1.0, |m| m[i]);
+                let q = out.pixels[i];
+                let a = q[3] * m;
+                if a <= 0.0 {
+                    continue;
+                }
+                for c in 0..4 {
+                    accum.c[c][i] = q[c] * m + accum.c[c][i] * (1.0 - a);
+                }
             }
         }
     }
@@ -1488,8 +1604,24 @@ pub fn plate_fit() -> f32 {
 }
 
 /// The plate of every icon in the dark look.
-pub const DARK_BASE_TOP: [f32; 3] = [0.20, 0.20, 0.23];
-pub const DARK_BASE_BOTTOM: [f32; 3] = [0.10, 0.10, 0.12];
+pub const DARK_BASE_TOP: [f32; 3] = [0.12, 0.12, 0.14];
+pub const DARK_BASE_BOTTOM: [f32; 3] = [0.02, 0.02, 0.03];
+
+/// Whether a plate of the dark look is a black one (a neutral near-black, however a document set it), not a colour of its
+/// own. All of these are drawn as the one dark base.
+fn is_black_plate(b: &Background) -> bool {
+    let black = |c: [f32; 3]| {
+        let (low, high) = (c[0].min(c[1]).min(c[2]), c[0].max(c[1]).max(c[2]));
+        high <= 0.25 && high - low <= 0.05
+    };
+    match b.fill {
+        // (the system's fill is the dark base in a dark look, whatever colours the document keeps)
+        FillKind::System => true,
+        FillKind::Solid => black(b.top),
+        FillKind::Gradient => black(b.top) && black(b.bottom),
+        FillKind::None | FillKind::Auto => false,
+    }
+}
 
 /// The starting point of the plate in look `app`, made of the default one: darker for the dark look, grey glass for the clear
 /// looks, the tint colour for the tinted ones.
@@ -1855,10 +1987,22 @@ fn composite_any(accum: &mut Buf, mut layer: Buf, p: &Props, mask: Option<&[f32]
             // the glass covers `a` of the pixel, and the light is on the glass: it is lit (up to white) and then put on by
             // the coverage, so that the edge stays smooth (lit first and cut by the coverage after, an edge pixel the shape
             // barely touches was as white as one inside, and a curved edge showed its pixel steps)
+            // the light is either white added, or a screen by a power that keeps the glass's own colour (hue_mix blends the
+            // two); the edges away from the light then get a power darkening (it deepens the colour)
+            let power = 1.0 + HUE_GAIN * (light + sheen);
+            let deepen = 1.0 + tune.edge_dark * edge * (1.0 - spec.min(1.0));
+            // the glass is deeper in its own colour along its whole edge, inside it (stronger away from the light), under
+            // the light that is put on after
+            let inner = 1.0 + tune.inner_dark * edge * (0.5 + 0.5 * (1.0 - spec.min(1.0)));
             for k in 0..3 {
-                let c = accum.c[k][i];
-                let lit = (c + da * (light + sheen) - da * dark).clamp(0.0, da);
-                accum.c[k][i] = mix(c, lit, a.min(1.0));
+                let c0 = accum.c[k][i];
+                let c = if da > 1e-4 && inner > 1.0 { da * (c0 / da).clamp(0.0, 1.0).powf(inner) } else { c0 };
+                let added = c + da * (light + sheen);
+                let screened = if da > 1e-4 { da * (1.0 - (1.0 - (c / da).clamp(0.0, 1.0)).powf(power)) } else { added };
+                let lit = mix(added, screened, tune.hue_mix);
+                let lit = if da > 1e-4 && deepen > 1.0 { da * (lit / da).clamp(0.0, 1.0).powf(deepen) } else { lit };
+                let lit = (lit - da * dark).clamp(0.0, da);
+                accum.c[k][i] = mix(c0, lit, a.min(1.0));
             }
         }
     }
@@ -2088,6 +2232,36 @@ fn link_aliases(aliases: &[Alias], dir: &std::path::Path) {
 /// An icon that is another name for a picture of the theme: (its name, the name of that picture, the folder of both).
 type Alias = (String, String, IconContext);
 
+/// The theme whose icons the documents replace, and whose links they follow.
+const SOURCE: &str = "Papirus";
+
+/// The links of the theme `source` for the icons of `context`, read once.
+pub fn pack_links(source: &str, context: IconContext) -> std::sync::Arc<crate::apps::PackLinks> {
+    type Cache = std::sync::Mutex<HashMap<(String, &'static str), std::sync::Arc<crate::apps::PackLinks>>>;
+    static CACHE: std::sync::OnceLock<Cache> = std::sync::OnceLock::new();
+    let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
+    cache.entry((source.to_string(), context.dir())).or_insert_with(|| std::sync::Arc::new(crate::apps::PackLinks::load(source, context.dir()))).clone()
+}
+
+/// One icon for all the names the source theme has for it: besides the copies in `aliases`, every name that is linked
+/// with a document's name and has no document of its own becomes a link to that document's picture. When several
+/// documents are names of one family, the one named as the drawing itself takes the others.
+fn family_aliases(docs: &[IconDoc], aliases: &[Alias], links: &dyn Fn(IconContext) -> std::sync::Arc<crate::apps::PackLinks>) -> Vec<Alias> {
+    let mut taken: std::collections::HashSet<(&str, String)> = docs.iter().map(|d| (d.context.dir(), d.name.clone())).collect();
+    let mut by_rank: Vec<&IconDoc> = docs.iter().collect();
+    by_rank.sort_by_cached_key(|d| (links(d.context).canonical(&d.name) != d.name, d.name.clone()));
+    let mut all = aliases.to_vec();
+    for d in by_rank {
+        let of = aliases.iter().find(|a| a.0 == d.name && a.2 == d.context).map_or(&d.name, |a| &a.1);
+        for name in links(d.context).family(&d.name) {
+            if taken.insert((d.context.dir(), name.to_string())) {
+                all.push((name.to_string(), of.clone(), d.context));
+            }
+        }
+    }
+    all
+}
+
 /// Make the folders of every size and context in the theme folder `out`.
 fn make_dirs(out: &std::path::Path) -> Result<(), String> {
     for &size in &THEME_SIZES {
@@ -2172,6 +2346,13 @@ fn for_each_doc(docs: &[IconDoc], tune: GlassTune, cpu: bool, sizes: Option<&'st
 /// Write the pictures of one icon into the themes of all the looks (a quick version of `build_theme`, for the live preview
 /// while editing), and tell the shell.
 pub fn build_one(doc: &IconDoc, tune: GlassTune, source: &str, notify: bool) -> Result<(), String> {
+    // the other names of this icon that have no document of their own (none when the drawing they are links to has one:
+    // they are that document's)
+    let links = pack_links(source, doc.context);
+    let canon = links.canonical(&doc.name);
+    let owned = |name: &str| crate::icondoc::doc_path(name).exists();
+    let family: Vec<Alias> = if canon != doc.name && owned(canon) { Vec::new() } else { links.family(&doc.name).into_iter().filter(|n| *n != doc.name && !owned(n)).map(|n| (n.to_string(), doc.name.clone(), doc.context)).collect() };
+    let family = &family;
     // each look on a thread of its own
     let results: Vec<Result<usize, String>> = std::thread::scope(|s| {
         let jobs: Vec<_> = THEME_LOOKS
@@ -2186,6 +2367,10 @@ pub fn build_one(doc: &IconDoc, tune: GlassTune, source: &str, notify: bool) -> 
                     let mut written = write_look(&mut renderer, doc, look, &out)?;
                     if is_live_look(look) {
                         written += write_live(&mut renderer, doc, look, &out)?;
+                    }
+                    link_aliases(family, &out);
+                    if is_live_look(look) {
+                        link_aliases(family, &live_dir(&out));
                     }
                     Ok(written)
                 })
@@ -2215,7 +2400,8 @@ pub fn build_theme(docs: &[IconDoc], source: &str, out: &std::path::Path, cancel
             prepare(&live_dir(&base), &base.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string()))?;
         }
     }
-    let (unique, aliases) = split_aliases(docs);
+    let (unique, copies) = split_aliases(docs);
+    let aliases = family_aliases(docs, &copies, &|c| pack_links(source, c));
     let written = for_each_doc(&unique, GlassTune::load(), false, None, cancel, progress, |renderer, doc| {
         let mut written = 0;
         for (look, suffix) in THEME_LOOKS {
@@ -2237,7 +2423,7 @@ pub fn build_theme(docs: &[IconDoc], source: &str, out: &std::path::Path, cancel
             write_index(&live_dir(&base), &base.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string()))?;
         }
     }
-    prune(out, docs);
+    prune(out, docs, &aliases);
     stamp_tint(out, tint());
     touch_marker();
     Ok(written)
@@ -2329,7 +2515,9 @@ pub fn set_clear(style: ClearStyle) {
         if cancel() {
             return;
         }
-        let (docs, aliases) = split_aliases(&saved_docs());
+        let all = saved_docs();
+        let (docs, copies) = split_aliases(&all);
+        let aliases = family_aliases(&all, &copies, &|c| pack_links(SOURCE, c));
         for sizes in theme_size_steps() {
             let done = for_each_doc(&docs, GlassTune::load(), true, Some(sizes), &cancel, &|_, _| {}, |renderer, doc| {
                 let mut written = 0;
@@ -2363,7 +2551,8 @@ fn retint(accent: [f32; 3], cancel: &dyn Fn() -> bool) -> Result<(), String> {
     set_tint(accent);
     let out = theme_dir();
     let all = saved_docs();
-    let (docs, aliases) = split_aliases(&all);
+    let (docs, copies) = split_aliases(&all);
+    let aliases = family_aliases(&all, &copies, &|c| pack_links(SOURCE, c));
     for (look, suffix) in THEME_LOOKS {
         if follows_accent(look, suffix) {
             make_dirs(&look_dir(&out, suffix))?;
@@ -2392,7 +2581,7 @@ fn retint(accent: [f32; 3], cancel: &dyn Fn() -> bool) -> Result<(), String> {
             touch_marker();
         }
     }
-    prune(&out, &all);
+    prune(&out, &all, &aliases);
     stamp_tint(&out, accent);
     touch_marker();
     Ok(())
@@ -2400,8 +2589,9 @@ fn retint(accent: [f32; 3], cancel: &dyn Fn() -> bool) -> Result<(), String> {
 
 /// Remove from the themes of every look (and their live versions) the pictures of icons that no longer have a document:
 /// left behind, they would stay in the colours and the accent they were drawn in, instead of the pack's own icon.
-fn prune(out: &std::path::Path, docs: &[IconDoc]) {
-    let names: std::collections::HashSet<(&str, &str)> = docs.iter().map(|d| (d.context.dir(), d.name.as_str())).collect();
+fn prune(out: &std::path::Path, docs: &[IconDoc], aliases: &[Alias]) {
+    let mut names: std::collections::HashSet<(&str, &str)> = docs.iter().map(|d| (d.context.dir(), d.name.as_str())).collect();
+    names.extend(aliases.iter().map(|a| (a.2.dir(), a.0.as_str())));
     for (look, suffix) in THEME_LOOKS {
         let dir = look_dir(out, suffix);
         let mut dirs = vec![dir.clone()];
@@ -2553,7 +2743,39 @@ mod tests {
         write_sizes(&mut r, &docs[1], Appearance::Default, &dir).unwrap();
         assert_eq!(std::fs::read(dir.join("64x64/apps/one.png")).unwrap(), b"one", "the picture it was a link to is untouched");
         assert!(!link.symlink_metadata().unwrap().file_type().is_symlink(), "and it is a picture of its own now");
+
+        // the other names the source theme has for a document become links to it, those with a document of their own not
+        let theme = dir.join("pack");
+        std::fs::create_dir_all(theme.join("64x64/apps")).unwrap();
+        std::fs::write(theme.join("64x64/apps/one.svg"), "<svg/>").unwrap();
+        for (link, to) in [("org.one", "one.svg"), ("one-beta", "org.one.svg"), ("two", "one.svg")] {
+            std::os::unix::fs::symlink(to, theme.join(format!("64x64/apps/{link}.svg"))).unwrap();
+        }
+        let links = std::sync::Arc::new(crate::apps::PackLinks::in_theme(&theme, "apps"));
+        assert_eq!(links.family("org.one"), ["one", "one-beta", "org.one", "two"]);
+        let docs = [IconDoc::new("org.one"), IconDoc::new("two")];
+        let family = family_aliases(&docs, &[], &|_| links.clone());
+        let names: Vec<(&str, &str)> = family.iter().map(|a| (a.0.as_str(), a.1.as_str())).collect();
+        assert_eq!(names, [("one", "org.one"), ("one-beta", "org.one")]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_black_plate_of_the_dark_look_is_the_same() {
+        let r = Renderer::new();
+        let mut doc = IconDoc::new("x");
+        let usual = r.plate_for(&doc, Appearance::Dark);
+        let mut b = background_for(&doc, Appearance::Dark);
+        (b.top, b.bottom, b.glass.specular) = ([0.2, 0.2, 0.23], [0.1, 0.1, 0.12], 0.1);
+        doc.background.pin(Appearance::Dark, b);
+        assert_eq!(r.plate_for(&doc, Appearance::Dark), usual);
+        // a colour is the icon's own, and no plate stays none
+        for (fill, top) in [(FillKind::Gradient, [0.2, 0.24, 0.36]), (FillKind::None, [0.1, 0.1, 0.1])] {
+            (b.fill, b.top) = (fill, top);
+            doc.background.pin(Appearance::Dark, b);
+            let got = r.plate_for(&doc, Appearance::Dark);
+            assert_eq!((got.fill, got.top), (fill, top));
+        }
     }
 
     #[test]

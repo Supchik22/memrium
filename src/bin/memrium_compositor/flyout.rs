@@ -129,9 +129,20 @@ impl State {
                     self.show_osd(FlyKind::Media, 0.0, None, (icon, &title));
                 }
             }
+            0x1008FFB2 => {
+                let muted = !self.sys.mic_muted.unwrap_or(false);
+                self.sys.mic_muted = Some(muted);
+                self.sys_watcher.send(Cmd::ToggleMicMute);
+                self.notice("mic", if muted { "Microphone off" } else { "Microphone on" });
+            }
             _ => return false,
         }
         true
+    }
+
+    /// A short word on screen, where the indicators of the hardware keys appear.
+    pub fn notice(&mut self, icon: &str, text: &str) {
+        self.show_osd(FlyKind::Media, 0.0, None, (icon, &memrium_de::i18n::tr(text)));
     }
 
     /// The volume indicator as the settings make it, to see how it looks (from Settings).

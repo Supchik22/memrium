@@ -70,7 +70,7 @@ pub fn load_mode() -> Mode {
 }
 
 pub fn save_mode(m: Mode) {
-    write(m, shell_dedicated());
+    write(m, shell_dedicated(), power_off_wanted());
 }
 
 /// Does the shell itself (the compositor) draw on the dedicated card? Read once, when the session starts.
@@ -79,15 +79,15 @@ pub fn shell_dedicated() -> bool {
 }
 
 pub fn save_shell_dedicated(on: bool) {
-    write(load_mode(), on);
+    write(load_mode(), on, power_off_wanted());
 }
 
-fn write(m: Mode, shell: bool) {
+fn write(m: Mode, shell: bool, off: bool) {
     let p = path();
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(&p, format!("# written by the shell (Settings > Power & Battery)\nmode = \"{}\"\nshell = \"{}\"\n", m.key(), if shell { "dedicated" } else { "integrated" }));
+    let _ = std::fs::write(&p, format!("# written by the shell (Settings > Power & Battery)\nmode = \"{}\"\nshell = \"{}\"\npower = \"{}\"\n", m.key(), if shell { "dedicated" } else { "integrated" }, if off { "off" } else { "on" }));
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -220,9 +220,77 @@ pub fn is_hybrid() -> bool {
     *HYBRID.get_or_init(|| hybrid(&detect()))
 }
 
+/// The state file of the switch (see nix/module.nix): `off <pci address>` while the card is removed, `error: ...` after a refusal.
+const SWITCH_STATE: &str = "/run/memrium-dgpu";
+
+/// Is the dedicated card switched off (removed from the PCI bus)?
+pub fn dedicated_off() -> bool {
+    read(SWITCH_STATE).starts_with("off")
+}
+
+/// Is there a dedicated NVIDIA card, on or off? (Off, it is gone from /sys/class/drm, so `detect` cannot say.)
+pub fn has_nvidia() -> bool {
+    dedicated_off()
+        || std::fs::read_dir("/sys/bus/pci/devices").into_iter().flatten().flatten().any(|e| {
+            let p = e.path();
+            read(p.join("vendor")) == "0x10de" && read(p.join("class")).starts_with("0x03")
+        })
+}
+
+/// Why the last switch did not happen, if it did not.
+pub fn switch_error() -> Option<String> {
+    read(SWITCH_STATE).strip_prefix("error: ").map(str::to_string)
+}
+
+/// Switch the dedicated card off or on (a system service, opened to the person at the seat by polkit). Runs on a thread of its own:
+/// unloading the driver takes a second or two. `done` gets the result.
+pub fn switch_dedicated(on: bool, done: impl FnOnce(bool) + Send + 'static) {
+    if SWITCHING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let unit = if on { "memrium-dgpu-on.service" } else { "memrium-dgpu-off.service" };
+    std::thread::spawn(move || {
+        let ok = std::process::Command::new("systemctl").args(["start", unit]).status().is_ok_and(|s| s.success());
+        if ok && !on {
+            save_power_off(true);
+        } else if ok {
+            save_power_off(false);
+        }
+        SWITCHING.store(false, std::sync::atomic::Ordering::SeqCst);
+        done(ok);
+    });
+}
+
+static SWITCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Is a switch under way now?
+pub fn switching() -> bool {
+    SWITCHING.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The wish to keep the card off, kept across logins (the card is back after a reboot).
+pub fn power_off_wanted() -> bool {
+    std::fs::read_to_string(path()).ok().and_then(|t| t.parse::<toml::Table>().ok()).and_then(|t| t.get("power").and_then(|v| v.as_str()).map(|v| v == "off")).unwrap_or(false)
+}
+
+fn save_power_off(off: bool) {
+    write(load_mode(), shell_dedicated(), off);
+}
+
+/// At login: if the card was left off, switch it off again.
+pub fn apply_saved() {
+    if power_off_wanted() && !dedicated_off() && has_nvidia() && !shell_dedicated() {
+        // later, when the renderer has looked at the cards and let go of them
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(10));
+            switch_dedicated(false, |_| {});
+        });
+    }
+}
+
 /// The extra environment for a program started now whose rule says `rule`: empty on a machine with one card.
 pub fn launch_env(rule: Option<bool>) -> Vec<(String, String)> {
-    if !is_hybrid() || !wants_discrete(load_mode(), rule, on_ac()) {
+    if dedicated_off() || !is_hybrid() || !wants_discrete(load_mode(), rule, on_ac()) {
         return Vec::new();
     }
     discrete_env()

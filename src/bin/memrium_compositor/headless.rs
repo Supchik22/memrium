@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 pub fn run(mut args: Args) {
     let size = std::env::var("MEMRIUM_HEADLESS_SIZE").ok().and_then(|v| v.split_once('x').map(|(w, h)| (w.parse().unwrap_or(1600u32), h.parse().unwrap_or(900u32)))).unwrap_or((1600, 900));
     let scale: f32 = std::env::var("MEMRIUM_HEADLESS_SCALE").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0);
-    let (w, h) = ((size.0 as f32 * scale) as u32, (size.1 as f32 * scale) as u32);
+    let (mut w, mut h) = ((size.0 as f32 * scale) as u32, (size.1 as f32 * scale) as u32);
 
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: match std::env::var("MEMRIUM_GPU").as_deref() { Ok("low") => wgpu::PowerPreference::LowPower, Ok("high") => wgpu::PowerPreference::HighPerformance, _ => wgpu::PowerPreference::None }, ..Default::default() })).expect("no GPU adapter");
@@ -52,7 +52,10 @@ pub fn run(mut args: Args) {
     state.appmenu.start();
     state.start_xwayland(calloop.handle());
 
-    let target = device.create_texture(&wgpu::TextureDescriptor {
+    // test hook: `MEMRIUM_VMON=1` offers the phone's monitor here too (a program connects to its socket)
+    let mut vmon = std::env::var_os("MEMRIUM_VMON").map(|_| crate::vmon::VMon::start());
+    let real = [memrium_de::display::Placed { name: "main".into(), x: 0, y: 0, w, h, hz: 60, primary: true }];
+    let mut target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("headless"),
         size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         mip_level_count: 1,
@@ -167,6 +170,24 @@ pub fn run(mut args: Args) {
                 Some("selectall") => {
                     state.live_text_key(true, smithay::input::keyboard::Keysym::a);
                 }
+                // `hibernate` / `wake`: the front program, as the Dock's menu does it
+                Some(c @ ("hibernate" | "wake")) => {
+                    if let Some(key) = state.wins.iter().rev().find(|w| w.mapped && !w.or).map(|w| state.key_of(w)) {
+                        if c == "wake" {
+                            state.wake_app(&key);
+                            state.apply_focus();
+                        } else {
+                            state.hibernate(&key);
+                        }
+                    }
+                }
+                // `launch id`: an installed program, as the Dock starts it
+                Some("launch") => {
+                    let id = it.next().unwrap_or("");
+                    if let Some(app) = state.apps.iter().find(|a| a.id.trim_end_matches(".desktop") == id).cloned() {
+                        state.launch_app(&app);
+                    }
+                }
                 Some("rdown") => state.pointer_button(0x111, true),
                 Some("rup") => state.pointer_button(0x111, false),
                 Some("key") => {
@@ -280,6 +301,9 @@ pub fn run(mut args: Args) {
                 Some("rel") => {
                     if let Some((dx, dy)) = it.next().and_then(|c| c.split_once(',')) {
                         let (dx, dy): (f32, f32) = (dx.parse().unwrap_or(0.0), dy.parse().unwrap_or(0.0));
+                        if state.phone_motion(state.mouse, [dx, dy], [dx, dy]) {
+                            continue;
+                        }
                         state.pointer_relative(dx as f64, dy as f64);
                         if !state.pointer_locked() {
                             state.pointer_motion(state.mouse[0] + dx, state.mouse[1] + dy);
@@ -338,6 +362,22 @@ pub fn run(mut args: Args) {
         }
         let _ = display.dispatch_clients(&mut state);
         let _ = display.flush_clients();
+        if let Some(v) = vmon.as_mut() {
+            v.tick(&mut state, &target);
+            if v.take_layout_dirty() {
+                (w, h) = v.apply(&mut state, &real, scale);
+                target = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("headless"),
+                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                });
+            }
+        }
         if let Some((from, to, t0, dur)) = glide {
             let k = ((now_ms.saturating_sub(t0)) as f32 / dur as f32).clamp(0.0, 1.0);
             let e = if k < 0.5 { 4.0 * k * k * k } else { 1.0 - (-2.0 * k + 2.0).powi(3) / 2.0 };
@@ -361,6 +401,9 @@ pub fn run(mut args: Args) {
         if let Some(enc) = drawn {
             let cpu = t0.elapsed().as_secs_f32() * 1000.0;
             state.renderer.queue().submit([enc.finish()]);
+            if let Some(v) = vmon.as_mut() {
+                v.damage(state.renderer.last_region());
+            }
             if bench && state.start.elapsed().as_millis() >= bench_from {
                 cpus.push(cpu);
                 redrawn.push(state.renderer.last_region().map_or((w * h) as f32, |r| (r.2 * r.3) as f32) / 1000.0);

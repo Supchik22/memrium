@@ -391,7 +391,7 @@ impl<'a> Src<'a, '_> {
             let at_root = s == root;
             let veil = if at_root { rule.and_then(|r| r.opacity).unwrap_or(1.0) } else { 1.0 };
             let frosted = at_root && rule.and_then(|r| r.frost).unwrap_or((!tex.opaque || veil < 0.999) && !has_under) && !memrium_de::efficiency::enabled();
-            out.push(Item::Surface { tex, rect, clip: Some((shape, radius * xf.s)), frosted, alpha: xf.fade, veil });
+            out.push(Item::Surface { tex, rect, clip: Some((shape, radius * xf.s)), frosted, alpha: xf.fade, veil, hole: None });
         }
         out
     }
@@ -411,7 +411,7 @@ impl<'a> Src<'a, '_> {
         for t in &f.tiles {
             let alpha = t.alpha;
             if let Some(tex) = wall {
-                out.push(Item::Surface { tex, rect: t.wall, clip: Some((t.rect, TILE_R)), frosted: false, alpha, veil: 1.0 });
+                out.push(Item::Surface { tex, rect: t.wall, clip: Some((t.rect, TILE_R)), frosted: false, alpha, veil: 1.0, hole: None });
             }
             // the front windows first: those are the ones seen
             let mut live: Vec<Vec<Item<'a>>> = Vec::new();

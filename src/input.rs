@@ -27,6 +27,9 @@ pub struct InputPrefs {
     /// keyboard repeat: delay (ms) and rate (keys per second)
     pub repeat_delay: i32,
     pub repeat_rate: i32,
+    /// what the pointer does in each corner of the screen: top-left, top-right, bottom-left, bottom-right.
+    /// "" = nothing, otherwise a shortcut action (`overview`, `show-desktop`, `launcher`, `lock`, ...)
+    pub hot_corners: [String; 4],
     /// keyboard layouts, e.g. "us,ua"; empty = take them from the system
     pub xkb_layout: String,
     pub xkb_variant: String,
@@ -38,7 +41,7 @@ pub struct InputPrefs {
 
 impl Default for InputPrefs {
     fn default() -> Self {
-        InputPrefs { import_kde: true, pointer_speed: 0.0, accel: Accel::Adaptive, natural_scroll: false, tap_to_click: true, left_handed: false, repeat_delay: 300, repeat_rate: 30, xkb_layout: String::new(), xkb_variant: String::new(), xkb_options: String::new(), cursor: Default::default() }
+        InputPrefs { import_kde: true, pointer_speed: 0.0, accel: Accel::Adaptive, natural_scroll: false, tap_to_click: true, left_handed: false, repeat_delay: 300, repeat_rate: 30, hot_corners: Default::default(), xkb_layout: String::new(), xkb_variant: String::new(), xkb_options: String::new(), cursor: Default::default() }
     }
 }
 

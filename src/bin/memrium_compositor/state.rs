@@ -541,6 +541,7 @@ pub struct State {
     pub shm_state: ShmState,
     pub seat_state: SeatState<State>,
     pub data_device_state: DataDeviceState,
+    pub data_control_state: smithay::wayland::selection::wlr_data_control::DataControlState,
     pub seat: Seat<State>,
     pub pointer: PointerHandle<State>,
     pub keyboard: KeyboardHandle<State>,
@@ -665,6 +666,9 @@ pub struct State {
     pub soft_check: Instant,
     /// the icon of the program being started: drawn beside the busy cursor (straight RGBA)
     pub busy_icon: Option<image::RgbaImage>,
+    /// the hot corner the pointer is in (it fires once on arrival, and again only after the pointer left it)
+    pub corner_in: Option<usize>,
+    pub corner_at: Instant,
     /// the icon flying from where a program was started to the pointer (see launch.rs)
     pub launch: crate::launch::Launch,
     /// typing hid the cursor; the next mouse motion, click or scroll shows it again
@@ -676,6 +680,8 @@ pub struct State {
     pub dock_linger: f32,
     /// the item whose context menu is open, with its windows
     pub dock_menu: Option<(String, Vec<DockWin>)>,
+    /// programs put to sleep from the Dock (`hibernate.rs`)
+    pub hib: crate::hibernate::Hibernation,
     /// the widget whose tooltip may show: (bar, widget), how long the pointer rested, and the text with the widget's rectangle
     pub tip: ((usize, usize), f32, Option<([f32; 4], String)>),
     pub launcher: Launcher,
@@ -774,6 +780,10 @@ pub struct State {
     pub clipboard: crate::clipboard::Clipboard,
     /// the volume / brightness slider that a tray icon opens
     pub flyout: Option<crate::flyout::Flyout>,
+    /// sleep, lock requests and the firmware's power mode; a session has it
+    pub power_events: Option<crate::power_events::PowerEvents>,
+    /// the mouse and keyboard handed over to the phone
+    pub phone: crate::phone_hands::PhoneHands,
     /// hand gestures: the camera service and the reactions it brings (Settings -> Privacy)
     pub gestures: crate::gestures::Gestures,
     /// the power card of the battery icon, and whether sleep and screen locking were blocked by hand
@@ -1345,6 +1355,7 @@ impl State {
         let mut roots: Vec<WlSurface> = self.wins.iter().filter_map(|w| w.role.surface()).collect();
         roots.extend(self.popups.iter().map(|p| p.surface.wl_surface().clone()));
         roots.extend(self.ime_popups.iter().map(|p| p.wl_surface().clone()));
+        roots.retain(|r| !self.surface_asleep(r));
         for r in roots {
             for (s, _) in surface_tree(&r) {
                 with_states(&s, |st| {
@@ -1363,6 +1374,7 @@ impl State {
         if self.wins[idx].or {
             return idx;
         }
+        self.wake_window(self.wins[idx].id);
         // a window on another desktop brings its desktop along
         if self.wins[idx].ws != self.workspace {
             let ws = self.wins[idx].ws;
@@ -1407,7 +1419,8 @@ impl State {
 
     pub fn apply_focus(&mut self) {
         // override-redirect windows (X11 menus) never take the focus
-        let last = self.wins.iter().rposition(|w| !w.minimized && !w.or);
+        let asleep = self.sleeping_windows();
+        let last = self.wins.iter().rposition(|w| !w.minimized && !w.or && !asleep.contains(&w.id));
         // a shell window in front holds the focus: no client window is active, nor gets the keys
         let shell = self.focused_shell();
         self.shell_focus_seen = shell;
@@ -1452,6 +1465,7 @@ impl State {
     }
 
     pub fn toggle_maximize(&mut self, idx: usize) {
+        self.wake_window(self.wins[idx].id);
         if self.wins[idx].role.fixed_size() {
             return;
         }
@@ -1681,6 +1695,7 @@ impl State {
 
     /// Take a window over the whole monitor (bars and decoration away), or give it back its place.
     pub fn set_fullscreen(&mut self, idx: usize, on: bool) {
+        self.wake_window(self.wins[idx].id);
         // a window of one fixed size is not stretched to the screen by us (the program itself may still ask: `asked`)
         if on && self.wins[idx].role.fixed_size() {
             return;
@@ -1908,6 +1923,7 @@ impl State {
     }
 
     pub fn close_window(&mut self, idx: usize) {
+        self.wake_window(self.wins[idx].id);
         self.wins[idx].role.close();
     }
 
@@ -2105,6 +2121,10 @@ impl State {
                 let Some(sz) = self.surf_size(&s) else { continue };
                 let o = [ro[0] + off[0] as f32, ro[1] + off[1] as f32];
                 if p[0] >= o[0] && p[0] < o[0] + sz[0] && p[1] >= o[1] && p[1] < o[1] + sz[1] {
+                    // a sleeping program is told nothing (and what is under it is not reached through it)
+                    if self.surface_asleep(&root) {
+                        return None;
+                    }
                     // respect the window shape: nothing outside the geometry rect belongs to the window
                     return Some((s, o));
                 }
@@ -2229,6 +2249,7 @@ impl State {
         if self.lock.is_some() {
             return;
         }
+        self.hot_corner_check(x, y);
         if self.shot_sel.is_some() {
             return;
         }
@@ -2438,6 +2459,9 @@ impl State {
     }
 
     pub fn pointer_button(&mut self, button: u32, pressed: bool) {
+        if self.phone_button(button, pressed) {
+            return self.activity();
+        }
         self.route_button(button, pressed);
         if !pressed {
             self.settle_release(button);
@@ -2746,6 +2770,11 @@ impl State {
                     }
                     Some((i, Hit::Content)) => {
                         // also when it is already the top client window: a shell window (Files, Settings) may be in front of it
+                        // the click that wakes a sleeping program only wakes it
+                        if self.asleep(self.wins[i].id) {
+                            self.focus_window(i);
+                            return;
+                        }
                         if Some(i) != self.top_managed() || self.focused_shell().is_some() {
                             self.focus_window(i);
                         }
@@ -2780,6 +2809,9 @@ impl State {
     }
 
     pub fn pointer_axis(&mut self, dx: f64, dy: f64) {
+        if self.phone_axis(dx, dy) {
+            return self.activity();
+        }
         self.typing_hid_cursor = false;
         self.activity();
         if self.lock.is_some() {
@@ -2832,6 +2864,9 @@ impl State {
     /// `evdev` is the Linux input event code (not the xkb keycode).
     pub fn key(&mut self, evdev: u32, pressed: bool) {
         self.activity();
+        if self.phone_key(evdev, pressed) {
+            return;
+        }
         let time = self.time_ms();
         let kb = self.keyboard.clone();
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
@@ -2981,7 +3016,7 @@ impl State {
     }
 
     /// Run a shell action chosen by a shortcut.
-    fn key_action(&mut self, action: &str) {
+    pub(crate) fn key_action(&mut self, action: &str) {
         let top = self.wins.iter().rposition(|w| !w.minimized);
         match action {
             "overview" => self.ov_set(!self.ov_active()),
@@ -3265,6 +3300,8 @@ impl State {
             self.open_shell(Sw::Settings);
             return;
         }
+        // a program that runs once would hand the request to the sleeping copy
+        self.wake_app(&app.id);
         let t0 = std::time::Instant::now();
         match apps::launch(app, &self.socket) {
             Ok(()) => {
@@ -3521,7 +3558,8 @@ impl State {
             const GPU_MARKS: bool = false;
             let gpu = (GPU_MARKS && running && memrium_de::gpu::is_hybrid()).then(|| memrium_de::gpu::launched_on(&key).unwrap_or(false));
             let arriving = self.pinning.arriving(&key);
-            items.push(DockItem { key, name, icon, running, separator_before: sep, windows, pinned: is_pinned, badge, gpu, arriving });
+            let asleep = self.app_asleep(&key);
+            items.push(DockItem { key, name, icon, running, separator_before: sep, windows, pinned: is_pinned, badge, gpu, arriving, asleep });
         }
         let focused = if let Some(k) = self.focused_shell() {
             Some(match k { Sw::Settings => apps::SETTINGS_ID }.to_string())
@@ -5803,8 +5841,10 @@ impl State {
         }
         self.update_toasts(dt);
         self.clipboard_tick();
+        self.hibernate_tick();
         self.update_reveal();
         self.update_idle();
+        self.power_events_tick();
         self.update_auto_dark();
         // the maximum-efficiency mode was switched in Settings: show the theme in its new form
         if memrium_de::efficiency::take_changed() {
@@ -6404,6 +6444,7 @@ fn build_items<'a>(
     rules: &memrium_de::apprules::Rules,
     desks: (f32, f32),
     ov: &OvFrame,
+    asleep: &HashSet<u64>,
 ) -> Vec<Item<'a>> {
     // A program's picture is put on whole device pixels: at a place between two the filter smears every letter (a window that
     // was moved by the pointer, or maximized into a fractional area, lands there).
@@ -6516,8 +6557,9 @@ fn build_items<'a>(
         };
         let tree = surface_tree(root);
         // a surface placed under the window (a picture the program draws on the GPU) shows through the window's
-        // transparent parts: frosting would blur it
-        let has_under = tree.iter().take_while(|(s, _)| s != root).next().is_some();
+        // transparent parts: no frost there, or it would hide the picture; the rest of the window is frosted as usual
+        let under = tree.iter().take_while(|(s, _)| s != root).filter_map(|(s, off)| node_size(s).map(|(_, sz, _)| [off[0] as f32, off[1] as f32, off[0] as f32 + sz[0], off[1] as f32 + sz[1]])).reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+        let hole = under.map(|u| xf.rect([origin[0] + u[0], origin[1] + u[1], u[2] - u[0], u[3] - u[1]]));
         for (s, off) in tree {
             let Some((tex, sz, opaque)) = node_size(&s) else { continue };
             let mut r = xf.rect([origin[0] + off[0] as f32, origin[1] + off[1] as f32, sz[0], sz[1]]);
@@ -6532,8 +6574,8 @@ fn build_items<'a>(
             let rule = rules.find(&[w.app_id.as_str()]);
             let veil = if is_root { rule.and_then(|r| r.opacity).unwrap_or(1.0) } else { 1.0 };
             // (the maximum-efficiency mode blurs nothing: a see-through program shows what is behind it as it is)
-            let frosted = is_root && !w.desk && rule.and_then(|r| r.frost).unwrap_or((!tex.opaque || veil < 0.999) && !has_under) && !memrium_de::efficiency::enabled();
-            out.push(Item::Surface { tex, rect: r, clip, frosted, alpha: xf.fade, veil });
+            let frosted = is_root && !w.desk && rule.and_then(|r| r.frost).unwrap_or(!tex.opaque || veil < 0.999) && !memrium_de::efficiency::enabled();
+            out.push(Item::Surface { tex, rect: r, clip, frosted, alpha: xf.fade, veil, hole: hole.filter(|_| is_root) });
             // a window hides what is under its opaque part: the renderer leaves that out (not when it is thinned out). While it
             // wobbles (dragged) a pixel shows the window's picture from at most `slack` away, so a box that much smaller is
             // still covered: dragging a window no longer redraws the whole desktop and the window's own frame under it
@@ -6551,6 +6593,18 @@ fn build_items<'a>(
                     out.push(Item::Opaque(b));
                 }
             }
+        }
+        // a sleeping program: its last picture, dimmed, with a moon
+        if asleep.contains(&w.id) {
+            let c = [client_rect[0] + client_rect[2] / 2.0, client_rect[1] + client_rect[3] / 2.0];
+            let radius = if maximized || fs { 0.0 } else { theme.window.radius.min(18.0) };
+            let veil = vec![
+                Panel::solid(c[0], c[1], client_rect[2], client_rect[3], radius, [0.0; 3], [0.0; 3]).flat().alpha(0.46),
+                Panel::solid(c[0], c[1], 76.0, 76.0, 38.0, [0.08; 3], [0.08; 3]).flat().alpha(0.72),
+                Panel::glyph(c[0], c[1], 36.0, "moon", [0.96, 0.97, 1.0], 0.95),
+            ];
+            let b = xf.rect(client_rect);
+            out.push(Item::Frame { panels: veil.into_iter().map(|p| xf.panel(p)).collect(), bbox: [b[0], b[1], b[0] + b[2], b[1] + b[3]], fade: xf.fade });
         }
         // the buttons of the corner or the strip of a maximized window without its title bar: over the program's picture
         if server && maximized && theme.window.hide_title_max && card.is_none() {
@@ -6581,7 +6635,7 @@ fn build_items<'a>(
         out.push(Item::Frame { panels: g.panels.iter().map(|p| xf.panel(*p)).collect(), bbox: [bb[0], bb[1], bb[0] + bb[2], bb[1] + bb[3]], fade: xf.fade });
         if let Some((tex, rect, clip, frosted)) = &g.surf {
             let clip = clip.map(|(r, rad)| (xf.rect(r), rad * xf.s));
-            out.push(Item::Surface { tex, rect: xf.rect(*rect), clip, frosted: *frosted, alpha: xf.fade, veil: 1.0 });
+            out.push(Item::Surface { tex, rect: xf.rect(*rect), clip, frosted: *frosted, alpha: xf.fade, veil: 1.0, hole: None });
         }
     }
 
@@ -6664,7 +6718,7 @@ fn build_items<'a>(
                 let b = if at_rest { b } else { xf.rect(b) };
                 Some(([b[0] + xf.s, b[1] + xf.s, b[2] - 2.0 * xf.s, b[3] - 2.0 * xf.s], 10.0 * xf.s))
             };
-            out.push(Item::Surface { tex, rect, clip, frosted: is_root && !tex.opaque && !memrium_de::efficiency::enabled(), alpha: xf.fade, veil: 1.0 });
+            out.push(Item::Surface { tex, rect, clip, frosted: is_root && !tex.opaque && !memrium_de::efficiency::enabled(), alpha: xf.fade, veil: 1.0, hole: None });
         }
     }
     // the input method's candidate windows, over everything
@@ -6675,7 +6729,7 @@ fn build_items<'a>(
             if &s == root {
                 out.push(Item::Frame { panels: vec![Panel::solid(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, r[2], r[3], 8.0, [1.0; 3], [1.0; 3]).flat().alpha(0.0).shadow(0.30, 18.0, 6.0)], bbox: [r[0] - 30.0, r[1] - 30.0, r[0] + r[2] + 30.0, r[1] + r[3] + 40.0], fade: 1.0 });
             }
-            out.push(Item::Surface { tex, rect: r, clip: None, frosted: false, alpha: 1.0, veil: 1.0 });
+            out.push(Item::Surface { tex, rect: r, clip: None, frosted: false, alpha: 1.0, veil: 1.0, hole: None });
         }
     }
     out

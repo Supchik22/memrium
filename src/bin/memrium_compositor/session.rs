@@ -506,9 +506,57 @@ fn start_secrets() {
     }
 }
 
+/// The session's helper (`memrium_agent`, built next to this program): the dialog that asks for a password when a
+/// program wants more rights (polkit), and mounting of removable drives.
+fn start_agent() {
+    if std::env::var_os("MEMRIUM_NO_AGENT").is_some() {
+        return;
+    }
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) else { return };
+    let agent = dir.join("memrium_agent");
+    if !agent.exists() {
+        eprintln!("agent: {} is not built (cargo build --release --workspace)", agent.display());
+        return;
+    }
+    let mut cmd = std::process::Command::new(agent);
+    if std::env::var_os("MEMRIUM_ASKPASS").is_none() {
+        cmd.env("MEMRIUM_ASKPASS", dir.join("memrium_askpass"));
+    }
+    if let Err(e) = cmd.spawn() {
+        eprintln!("agent: cannot start memrium_agent: {e}");
+    }
+}
+
+/// Memrium Link (the paired phone: its files, notifications, sound and the tray icon), when a phone has been paired.
+/// Installed next to this program, or the build of this checkout's `link/`.
+fn start_link() {
+    if std::env::var_os("MEMRIUM_NO_LINK").is_some() {
+        return;
+    }
+    let data = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share")));
+    if !data.is_some_and(|d| d.join("memrium/link/trusted").metadata().is_ok_and(|m| m.len() > 0)) {
+        return;
+    }
+    let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) else { return };
+    let checkout = dir.join("../../link");
+    let Some(link) = [dir.join("memrium_link"), checkout.join("target/release/memrium_link")].into_iter().find(|p| p.exists()) else { return };
+    let mut cmd = std::process::Command::new(link);
+    // a phone on a cable is reached through adb, where that is at hand
+    if std::env::var_os("HOME").is_some_and(|h| std::path::Path::new(&h).join("Android/Sdk/platform-tools/adb").exists()) {
+        cmd.arg("--usb");
+    }
+    let window = checkout.join("tools/phone-window.sh");
+    if std::env::var_os("MEMRIUM_PHONE_CMD").is_none() && window.exists() {
+        cmd.env("MEMRIUM_PHONE_CMD", window);
+    }
+    if let Err(e) = cmd.spawn() {
+        eprintln!("link: cannot start memrium_link: {e}");
+    }
+}
+
 /// The cursor picture for the current shape: its size follows the preference and the monitors' scale (times the growth of
 /// "shake to find"); drawn, or taken from the installed cursor theme picked in Settings.
-fn cursor_picture(state: &State, scale: f32, phase: f32) -> memrium_de::cursor::CursorImage {
+pub(crate) fn cursor_picture(state: &State, scale: f32, phase: f32) -> memrium_de::cursor::CursorImage {
     let prefs = &state.config.input.cursor;
     if state.cursor_shape == memrium_de::cursor::Shape::Client {
         if let Some(c) = &state.client_cursor_img {
@@ -675,6 +723,7 @@ pub fn run(args: Args) {
     let (w, h) = screens.canvas;
     eprintln!("scale {scale}, desktop {w}x{h}");
 
+    memrium_de::gpu::apply_saved();
     // --- GPU renderer (headless wgpu)
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: if std::env::var("MEMRIUM_GPU").map_or_else(|_| memrium_de::gpu::shell_dedicated(), |v| v == "high") { wgpu::PowerPreference::HighPerformance } else { wgpu::PowerPreference::LowPower }, ..Default::default() })).expect("no GPU adapter");
@@ -712,11 +761,14 @@ pub fn run(args: Args) {
     state.tray.start();
     state.appmenu.start();
     state.export_env = true;
+    state.power_events = Some(crate::power_events::PowerEvents::start(true));
     state.start_xwayland(calloop.handle());
     state.socket = socket.clone();
     state.default_wallpaper = Some(std::path::PathBuf::from(crate::wallpaper_path(&args)));
     state.init_wallpaper();
     start_secrets();
+    start_agent();
+    start_link();
     if let Some(cmd) = &args.exec {
         let _ = std::process::Command::new("sh").arg("-c").arg(cmd).spawn();
     }
@@ -774,6 +826,8 @@ pub fn run(args: Args) {
     // frames in a row that came out the same as the one before: the longer the desktop stays still, the less often it is
     // looked at (see `idle_wait`)
     let mut idle_streak = 0u32;
+    // the phone as one more monitor (nothing happens until Memrium Link connects)
+    let mut vmon = crate::vmon::VMon::start();
     // the kernel's device events: a monitor plugged in or out is heard here instead of asking every GPU every few seconds
     // (asking wakes a sleeping dedicated GPU of a hybrid laptop); without it, the old asking every 3 s
     let hotplug = HotplugWatch::open();
@@ -837,12 +891,20 @@ pub fn run(args: Args) {
                 }
             }
             let mut fds: Vec<libc::pollfd> = raw.into_iter().flatten().map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
+            if let Some(pe) = &state.power_events {
+                fds.extend(pe.fds().into_iter().map(|(fd, events)| libc::pollfd { fd, events, revents: 0 }));
+            }
+            // (only while it is looked after: unheard, its descriptors would keep waking the loop)
+            if active {
+                fds.extend(vmon.fds().map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }));
+            }
             // not waiting for a flip (or inactive) means there is a frame to draw right now
             // idle (the last frame was identical): wake now and then for the clock, the widgets and what other threads
             // bring (less often the longer nothing changes); input and client commits wake the poll at once
             let timeout: i32 = if flip_pending || copying.is_some() || !active { 100 } else if idle { idle_wait(idle_streak, state.screen_off).min(if state.recording.is_some() || morph.running() { 8 } else if launch_moving(&state) { 16 } else { i32::MAX }) } else { 0 };
             // a frame start put off by the pacer: wake for it (to the microsecond; poll's milliseconds would lose most of
             // what putting it off gains)
+            let timeout = timeout.min(vmon.wait_ms().filter(|_| active).unwrap_or(i32::MAX));
             let mut wait_us = timeout as i64 * 1000;
             if let Some(d) = due.filter(|_| active) {
                 let left = d.saturating_sub(mono_us()) as i64;
@@ -855,6 +917,8 @@ pub fn run(args: Args) {
             }
         }
         laps.start();
+        // (here, not only in the tick: a screen that is not ours to draw on may still be put to sleep)
+        state.power_events_tick();
 
         // nothing of ours in flight on the GPU (every frame so far was waited for): replaced buffers go back at once
         if copying.is_none() && ahead.is_none() && !state.retired.is_empty() {
@@ -969,6 +1033,11 @@ pub fn run(args: Args) {
                     if stats_on {
                         use input::event::pointer::PointerEventTrait as _;
                         motion_since.get_or_insert(m.time_usec());
+                    }
+                    // on the phone: the computer's pointer stays at the edge it left by
+                    let raw = [m.dx_unaccelerated() as f32, m.dy_unaccelerated() as f32];
+                    if (state.phone.away() || !state.pointer_locked()) && state.phone_motion(cursor, [m.dx() as f32 / scale, m.dy() as f32 / scale], raw) {
+                        continue;
                     }
                     // programs that asked for raw motion get it; a locked pointer (a game) stays where it is
                     state.pointer_relative(m.dx_unaccelerated() as f64 / scale as f64, m.dy_unaccelerated() as f64 / scale as f64);
@@ -1138,6 +1207,11 @@ pub fn run(args: Args) {
         let _ = display.dispatch_clients(&mut state);
         let _ = display.flush_clients();
         laps.mark("clients");
+        // the phone's monitor: its touches come in, what the last frame changed on it goes out
+        if active && vmon.tick(&mut state, &target) {
+            cursor = state.mouse;
+            had_input = true;
+        }
 
         if let Some(vt) = state.pending_vt.take() {
             if let Err(e) = seat.borrow_mut().switch_session(vt) {
@@ -1180,6 +1254,7 @@ pub fn run(args: Args) {
                         let old = std::mem::replace(&mut screens, new);
                         release_screens(old);
                         found = now_found;
+                        vmon.lay_out_again();
                         scale = screens.scale;
                         state.monitor_infos = found.iter().map(|f| f.info.clone()).collect();
                         state.apply_layout(&screens.placed, scale);
@@ -1208,6 +1283,20 @@ pub fn run(args: Args) {
             }
         }
 
+        // the phone's monitor appears or goes: the same desktop on a wider or narrower canvas, the real monitors stay
+        if active && !screens.outs.iter().any(|o| o.flip_pending) && copying.is_none() && vmon.take_layout_dirty() {
+            drop_ahead(&mut ahead, &staging);
+            screens.canvas = vmon.apply(&mut state, &screens.placed, scale);
+            let (cw, ch) = screens.canvas;
+            (target, staging, padded) = make_canvas(&device, format, cw, ch);
+            dumb_prev.clear();
+            cursor_at.clear();
+            due = None;
+            cursor = state.clamp_to_monitors(cursor);
+            state.pointer_motion(cursor[0], cursor[1]);
+            idle = false;
+        }
+
         // the displays follow the idle timer
         if state.screen_off != dpms_off && !any_pending {
             dpms_off = state.screen_off;
@@ -1225,7 +1314,7 @@ pub fn run(args: Args) {
         if active {
             // `MEMRIUM_NO_AHEAD=1`: draw only when no flip is in flight, as before
             // (not while a finished frame still waits for its flip: one more in the queue would only show the input later)
-            let can_draw = ahead.is_none() && !screens.outs.iter().any(|o| o.ready) && !(no_ahead && screens.outs.iter().any(|o| o.flip_pending));
+            let can_draw = !vmon.layout_pending() && ahead.is_none() && !screens.outs.iter().any(|o| o.ready) && !(no_ahead && screens.outs.iter().any(|o| o.flip_pending));
             // begun as late as it can be while still in time for the first vblank it can reach, the frame shows the newest
             // input (one monitor only: with more, their vblanks do not line up)
             let start = match screens.outs.as_slice() {
@@ -1270,6 +1359,7 @@ pub fn run(args: Args) {
                 laps.mark("render");
                 match drawn {
                     Some(a) => {
+                        vmon.damage(a.cur);
                         pacer.learn_build(mono_us().saturating_sub(began_us));
                         ahead = Some(a);
                     }

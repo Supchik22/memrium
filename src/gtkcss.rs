@@ -201,21 +201,38 @@ fn window_controls(kind: DecoKind) -> String {
     }
 }
 
-/// `gtk-decoration-layout` for a theme: where a program's own header bar puts its buttons.
-fn layout(kind: DecoKind) -> Option<&'static str> {
-    match kind {
-        DecoKind::Mac => Some("close,minimize,maximize:"),
-        DecoKind::Win11 | DecoKind::Aero => Some(":minimize,maximize,close"),
-        DecoKind::Gnome => Some("appmenu:minimize,maximize,close"),
-        _ => None,
-    }
+/// `gtk-decoration-layout` (GNOME's `button-layout`) for a theme: where a program's own header bar puts its buttons, from
+/// the same side and order the compositor's frame uses. `None` for a frame without buttons (Minimal, the strip).
+pub fn button_layout(theme: &Theme) -> Option<String> {
+    use crate::theme::{ButtonOrder, ButtonSide, FrameStyle};
+    let kind = theme.window.decoration;
+    let fs = match kind {
+        DecoKind::Custom => theme.window.frame,
+        DecoKind::Mac | DecoKind::Win11 | DecoKind::Gnome | DecoKind::Aero => FrameStyle::from_kind(kind),
+        _ => return None,
+    };
+    // the order counts from the window's edge inwards; the string reads left to right
+    let mut names = match fs.order {
+        ButtonOrder::CloseMinMax => ["close", "minimize", "maximize"],
+        ButtonOrder::MinMaxClose => ["minimize", "maximize", "close"],
+        ButtonOrder::CloseMaxMin => ["close", "maximize", "minimize"],
+        ButtonOrder::MinCloseMax => ["minimize", "close", "maximize"],
+    };
+    let list = |n: &[&str]| n.join(",");
+    Some(if fs.side == ButtonSide::Left {
+        format!("{}:", list(&names))
+    } else {
+        names.reverse();
+        let menu = if kind == DecoKind::Gnome { "appmenu" } else { "" };
+        format!("{menu}:{}", list(&names))
+    })
 }
 
 const LAYOUT_MARK: &str = "# memrium";
 
 /// Put the theme's button layout in GTK 3 and 4's `settings.ini`. A layout the user wrote themselves (no mark) stays.
-fn write_layout(kind: DecoKind) {
-    let Some(value) = layout(kind) else {
+fn write_layout(value: Option<&str>) {
+    let Some(value) = value else {
         remove_layout();
         return;
     };
@@ -261,6 +278,19 @@ fn write_layout(kind: DecoKind) {
     }
 }
 
+/// The same layout for programs that read GNOME's setting (and the GTK portal that serves it): only when it differs, so
+/// the frame does not run `gsettings` on every export.
+fn set_gsettings_layout(value: Option<&str>) {
+    let Some(value) = value else { return };
+    let args = ["org.gnome.desktop.wm.preferences", "button-layout"];
+    let get = std::process::Command::new("gsettings").arg("get").args(args).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok();
+    let Some(get) = get.filter(|o| o.status.success()) else { return };
+    if String::from_utf8_lossy(&get.stdout).trim().trim_matches('\'') == value {
+        return;
+    }
+    let _ = std::process::Command::new("gsettings").arg("set").args(args).arg(value).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+}
+
 /// Take our layout line out of `settings.ini` again.
 fn remove_layout() {
     let home = crate::gtk::config_home();
@@ -280,7 +310,8 @@ pub fn export(theme: &Theme) {
         restore();
         return;
     }
-    write_layout(theme.window.decoration);
+    write_layout(button_layout(theme).as_deref());
+    set_gsettings_layout(button_layout(theme).as_deref());
     let text = css(theme);
     let dir = config_dir();
     let path = dir.join("gtk-memrium.css");
@@ -363,16 +394,36 @@ mod tests {
         let file = dir.join("gtk-4.0/settings.ini");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "[Settings]\ngtk-application-prefer-dark-theme=1\n").unwrap();
-        write_layout(DecoKind::Mac);
+        write_layout(Some("close,minimize,maximize:"));
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("gtk-decoration-layout=close,minimize,maximize: # memrium"), "{text}");
-        write_layout(DecoKind::Win11);
+        write_layout(Some(":minimize,maximize,close"));
         assert!(std::fs::read_to_string(&file).unwrap().contains(":minimize,maximize,close # memrium"));
         remove_layout();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "[Settings]\ngtk-application-prefer-dark-theme=1\n");
         std::fs::write(&file, "[Settings]\ngtk-decoration-layout=menu:close\n").unwrap();
-        write_layout(DecoKind::Mac);
+        write_layout(Some("close,minimize,maximize:"));
         assert!(!std::fs::read_to_string(&file).unwrap().contains("memrium"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_layout_follows_the_frames_side_and_order() {
+        use crate::theme::{ButtonOrder, ButtonSide};
+        let mut t = Theme::default();
+        assert_eq!(button_layout(&t).as_deref(), Some("close,minimize,maximize:"));
+        t.window.decoration = DecoKind::Win11;
+        assert_eq!(button_layout(&t).as_deref(), Some(":minimize,maximize,close"));
+        t.window.decoration = DecoKind::Gnome;
+        assert_eq!(button_layout(&t).as_deref(), Some("appmenu:minimize,maximize,close"));
+        t.window.decoration = DecoKind::Custom;
+        t.window.frame.side = ButtonSide::Left;
+        t.window.frame.order = ButtonOrder::MinMaxClose;
+        assert_eq!(button_layout(&t).as_deref(), Some("minimize,maximize,close:"));
+        t.window.frame.side = ButtonSide::Right;
+        t.window.frame.order = ButtonOrder::MinCloseMax;
+        assert_eq!(button_layout(&t).as_deref(), Some(":maximize,close,minimize"));
+        t.window.decoration = DecoKind::Minimal;
+        assert_eq!(button_layout(&t), None);
     }
 }

@@ -47,6 +47,15 @@ impl State {
         self.invalidate();
     }
 
+    /// Lock without the fade: the machine is about to sleep, and the picture it wakes up with must already be the lock.
+    pub fn lock_at_once(&mut self) {
+        self.lock_screen();
+        if let Some(lock) = &mut self.lock {
+            lock.k.x = 1.0;
+        }
+        self.invalidate();
+    }
+
     fn unlock(&mut self) {
         self.ui_sound(memrium_de::sound::Sound::Unlock);
         self.lock = None;

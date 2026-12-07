@@ -106,7 +106,7 @@ impl DamageTracker {
                 }
                 // only says what need not be drawn: the picture is the same either way
                 Item::Opaque(_) => {}
-                Item::Surface { tex, rect, clip, frosted, alpha, veil } => {
+                Item::Surface { tex, rect, clip, frosted, alpha, veil, hole } => {
                     let mut h = foldhash::fast::FixedState::default().build_hasher();
                     h.write_usize(*tex as *const _ as usize);
                     h.write_u64(tex.generation());
@@ -116,6 +116,9 @@ impl DamageTracker {
                         h.write_u32(r.to_bits());
                     }
                     h.write_u8(*frosted as u8);
+                    if let Some(hole) = hole {
+                        h.write(bytemuck::cast_slice(hole));
+                    }
                     h.write_u32(alpha.to_bits());
                     h.write_u32(veil.to_bits());
                     h.write_u64(warp_hash);

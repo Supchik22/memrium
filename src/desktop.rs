@@ -391,7 +391,7 @@ impl Desktop {
         let p = &self.prefs;
         vec![
             MenuItem::new(0, "Create New").icon("file-plus").sub(vec![MenuItem::new(NEW_FOLDER, "Folder").icon("folder-plus"), MenuItem::new(NEW_FILE, "Text file").icon("file-text")]),
-            MenuItem::new(PASTE, "Paste Clipboard Contents…").icon("clipboard-paste").key("Ctrl+V").enabled(fm.can_paste()),
+            MenuItem::new(PASTE, if fm.pending_data().is_some() { fm.paste_label() } else { "Paste Clipboard Contents…" }).icon("clipboard-paste").key("Ctrl+V").enabled(fm.can_paste()),
             MenuItem::new(UNDO, "Undo").icon("undo-2").key("Ctrl+Z").enabled(fm.can_undo()),
             MenuItem::sep(),
             MenuItem::new(0, "Icons").icon("layout-grid").sub(vec![

@@ -25,6 +25,7 @@ use smithay::{
         output::OutputHandler,
         selection::{
             data_device::{set_data_device_focus, ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler},
+            wlr_data_control::{DataControlHandler, DataControlState},
             SelectionHandler,
         },
         shell::xdg::{
@@ -99,6 +100,7 @@ impl State {
             shm_state: ShmState::new::<State>(dh, vec![]),
             seat_state,
             data_device_state: DataDeviceState::new::<State>(dh),
+            data_control_state: DataControlState::new::<State, _>(dh, None, |_| true),
             seat,
             pointer,
             keyboard,
@@ -178,6 +180,8 @@ impl State {
             soft_since: HashMap::new(),
             soft_check: Instant::now(),
             busy_icon: None,
+            corner_in: None,
+            corner_at: Instant::now(),
             launch: Default::default(),
             fettle_feed: Default::default(),
             typing_hid_cursor: false,
@@ -186,6 +190,7 @@ impl State {
             dock_drag: (String::new(), 0.0),
             dock_linger: 0.0,
             dock_menu: None,
+            hib: crate::hibernate::Hibernation::new(),
             tray: crate::tray_service::TrayService::new(),
             tray_items: Vec::new(),
             tray_expanded: false,
@@ -257,6 +262,8 @@ impl State {
             intro_done: std::env::var("MEMRIUM_INTRO").is_ok_and(|v| v == "0"),
             wall_ptr: [0.5, 0.5],
             flyout_last_tick: std::time::Instant::now(),
+            phone: Default::default(),
+            power_events: std::env::var_os("MEMRIUM_TEST_POWER_EVENTS").map(|_| crate::power_events::PowerEvents::start(true)),
             workspace: 0,
             ws_pos: Spring::new(0.0, 170.0, 0.9),
             ws_drag: None,
@@ -645,6 +652,15 @@ impl SelectionHandler for State {
         }
     }
 }
+
+/// Programs without a window may watch the clipboard and set it (`wl-paste --watch`, which Files follows what can be
+/// pasted with), as on other desktops with this protocol.
+impl DataControlHandler for State {
+    fn data_control_state(&self) -> &DataControlState {
+        &self.data_control_state
+    }
+}
+smithay::delegate_data_control!(State);
 
 impl DataDeviceHandler for State {
     fn data_device_state(&self) -> &DataDeviceState {

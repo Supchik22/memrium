@@ -164,10 +164,62 @@ pub struct GlassStyle {
     pub tint: [f32; 4],
     /// the tint colour follows the system accent (only its strength is kept from `tint`)
     pub tint_accent: bool,
+    /// Liquid glass: strength of the thin black line along the edge (0 = none; about 3 is solid for a pixel or two)
+    pub contour: f32,
+    /// Liquid glass: strength of the soft shade just inside that line
+    pub shade: f32,
+    /// Liquid glass: how much the dark edge keeps to the sides (0 = all the way round, 6 = the sides only, the top and
+    /// bottom stay clear): the power of the edge normal's x
+    pub sides: f32,
+    /// Liquid glass: the finer shape of the drop (one for the whole shell: the renderer takes the windows' one)
+    pub drop: DropGlass,
     /// rgb + opacity of a 1px inner border
     pub border: [f32; 4],
     /// opacity, blur px, y offset
     pub shadow: [f32; 3],
+}
+
+/// The finer settings of liquid glass (`drop_glass` in glass.wgsl); the defaults are the look it was tuned to.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DropGlass {
+    /// how fast the normal turns outward at the edge: low = a wide dome, high = flat with a steep lip
+    pub curve: f32,
+    /// strength of the Fresnel reflection (it goes dark at the very edge)
+    pub reflection: f32,
+    /// lift added to the glass
+    pub brightness: f32,
+    /// how much of the frost is taken off in the bending band at the rim, 0 .. 1
+    pub clear_rim: f32,
+    /// where the light comes from, degrees from straight above (negative = from the left)
+    pub light_angle: f32,
+    /// the light coming out again on the far side
+    pub bottom_light: f32,
+    /// the pale swell inside the bright line, as a factor
+    pub glow: f32,
+    /// how far inside the edge the bright line runs, px
+    pub line_inset: f32,
+    /// a dark outline round the rim: the black line and the reflection going black at the very edge. Without it only the
+    /// soft shade is left of the dark edge
+    pub outline: bool,
+    /// width of the dark line, px
+    pub contour_width: f32,
+    /// reach of the soft shade, px
+    pub shade_width: f32,
+}
+
+impl Default for DropGlass {
+    fn default() -> Self {
+        DropGlass { curve: 3.0, reflection: 1.0, brightness: 0.015, clear_rim: 0.8, light_angle: -12.41, bottom_light: 0.42, glow: 1.0, line_inset: 2.8, outline: true, contour_width: 1.3, shade_width: 18.0 }
+    }
+}
+
+impl DropGlass {
+    /// The three vectors the shader reads (`g.drop_a` .. `g.drop_c`).
+    pub fn uniforms(&self) -> [[f32; 4]; 3] {
+        let (s, c) = self.light_angle.to_radians().sin_cos();
+        [[self.curve.max(0.1), self.reflection, self.brightness, self.clear_rim], [s, -c, self.bottom_light, self.glow], [self.line_inset, self.contour_width.max(0.05), self.shade_width.max(0.5), if self.outline { 1.0 } else { 0.0 }]]
+    }
 }
 
 impl GlassStyle {
@@ -193,7 +245,7 @@ impl GlassStyle {
 
 impl Default for GlassStyle {
     fn default() -> Self {
-        GlassStyle { mode: GlassMode::Custom, amount: 1.0, custom: None, rim_sharp: 0.7842, blur: 5.9902, refraction: 30.5948, bezel: 90.0, dispersion: 0.0469, rim: 0.5293, gloss: 0.0694, saturation: 1.2873, adapt: 0.1203, tint: [0.7336, 0.84, 0.92, 0.1109], tint_accent: true, border: [0.0, 0.0, 0.0, 0.0325], shadow: [0.1836, 22.0, 8.0] }
+        GlassStyle { mode: GlassMode::Custom, amount: 1.0, custom: None, rim_sharp: 0.7842, blur: 5.9902, refraction: 30.5948, bezel: 90.0, dispersion: 0.16, rim: 0.5293, gloss: 0.0694, saturation: 1.2873, adapt: 0.1203, tint: [0.7336, 0.84, 0.92, 0.1109], tint_accent: true, contour: 3.0, shade: 0.25, sides: 6.0, drop: DropGlass::default(), border: [0.0, 0.0, 0.0, 0.0325], shadow: [0.1836, 22.0, 8.0] }
     }
 }
 
@@ -224,7 +276,7 @@ impl GlassStyle {
     /// Liquid glass: clear and neutral, frosted a little, bending the scene only in a thin band at the edge, with a
     /// crisp specular rim from above (the shader's own lighting for this mode) and no gloss or colour split to speak of.
     pub fn liquid(dark: bool) -> GlassStyle {
-        GlassStyle { blur: 5.0, refraction: 26.0, bezel: 24.0, dispersion: 0.04, rim: 0.85, rim_sharp: 1.0, gloss: 0.0, saturation: 1.22, adapt: 0.22, tint: Self::liquid_tint(dark), tint_accent: false, border: [0.0; 4], shadow: [0.16, 26.0, 9.0], ..GlassStyle::default() }
+        GlassStyle { blur: 8.0, refraction: 38.0, bezel: 24.0, dispersion: 0.16, rim: 0.85, rim_sharp: 1.0, gloss: 0.0, saturation: 1.4, adapt: 0.22, tint: Self::liquid_tint(dark), tint_accent: false, border: [0.0; 4], shadow: [0.16, 26.0, 9.0], ..GlassStyle::default() }
     }
 
     /// A breath of white by day, smoky grey by night.
@@ -337,10 +389,12 @@ impl GlassStyle {
             p.fx = [0.0, self.dispersion, self.rim, self.gloss];
         }
         // liquid glass is lit by its own part of the shader, told by a negative sheen (it has no Aero sheen)
+        p.color2 = self.border;
+        // (the border is not drawn by liquid glass: its colour slot carries the dark edge, a 1 in w says so)
         if self.mode == GlassMode::Liquid {
             p.fx[3] = -1.0;
+            p.color2 = [self.contour, self.shade, self.sides, 1.0];
         }
-        p.color2 = self.border;
         p.extra = [self.shadow[0], self.shadow[1], self.shadow[2], self.saturation];
         p
     }
@@ -1397,6 +1451,8 @@ pub fn push_app_icon(theme: &Theme, out: &mut Vec<crate::renderer::Panel>, cx: f
                 // (a negative dispersion tells the shader this plate goes from frost to smoky glass over a light picture)
                 g.fx[1] = if dark { -2.0 } else { -1.0 };
             }
+            // the glass of the Shadertoy the icons are made after (glass.wgsl `icon_glass`), whatever the theme's glass is
+            g.fx[3] = -2.0;
             g.extra = [shadow.0, shadow.1, shadow.2, theme.glass.saturation];
             out.push(g);
             let mut ic = Panel::app_icon(cx, cy, size, cell, 1.0);
@@ -1490,10 +1546,20 @@ pub fn appearance_text(theme: &Theme, language: &str) -> String {
         DecoKind::Custom => "mac",
     };
     let g = &theme.glass;
-    format!(
+    // the droplet's own numbers, for programs to make the same glass (only the liquid style is a droplet)
+    let drop = if g.mode == GlassMode::Liquid {
+        let [a, b, c] = g.drop.uniforms();
+        let all: Vec<String> = a.iter().chain(&b).chain(&c).chain(&[g.contour, g.shade, g.sides]).map(|v| format!("{v:.4}")).collect();
+        format!("glass_drop = [{}]\n", all.join(", "))
+    } else {
+        String::new()
+    };
+    let mut text = format!(
         "# written by the shell: the look the programs follow\ndark = {}\naccent = [{:.4}, {:.4}, {:.4}]\nradius = {:.1}\ntitlebar = {:.1}\ndecoration = \"{deco}\"\nopacity = {:.3}\nlanguage = \"{}\"\nglass_tint = [{:.4}, {:.4}, {:.4}, {:.4}]\nglass_border = [{:.4}, {:.4}, {:.4}, {:.4}]\nglass_look = [{:.3}, {:.3}, {:.3}, {:.4}, {:.3}, {:.3}, {:.3}]\ncontrols = \"{}\"\ncontrols_depth = {:.3}\ncontrols_round = {:.3}\ncontrols_accent = {}\ncontrols_multi = {}\ncontrols_thickness = {:.3}\ncontrols_flavour = \"{}\"\nmenubar = {}\npopup_opacity = {:.3}\nslide = {}\ncorners = {:.3}\n{}",
         theme.dark, theme.accent[0], theme.accent[1], theme.accent[2], theme.window.radius, theme.window.titlebar, theme.window.client_opacity, language, g.tint[0], g.tint[1], g.tint[2], g.tint[3], g.border[0], g.border[1], g.border[2], g.border[3], g.blur, g.refraction, g.bezel, g.dispersion, g.rim, g.rim_sharp, g.saturation, theme.ui.controls.look.kind().name(), theme.ui.controls.depth, theme.ui.controls.round, theme.ui.controls.accent_pick, theme.ui.controls.multi, theme.ui.controls.thickness, theme.ui.controls.flavour.flavour().name(), theme.bars.iter().any(|b| b.left.iter().chain(&b.center).chain(&b.right).any(|w| w.kind == "app-menu")), theme.ui.popup_opacity, theme.ui.slide, theme.ui.corners, crate::decor::chrome_text(theme)
-    )
+    );
+    text.push_str(&drop);
+    text
 }
 
 /// Write `appearance.toml` next to the config (only when it changed).

@@ -64,7 +64,7 @@ impl State {
             let [fx0, fy0, fx1, fy1] = self.world;
             let rect = [fx0, fy0, fx1 - fx0, fy1 - fy0];
             let tex = &self.live_shot.as_ref().unwrap().tex;
-            let mut items = vec![Item::Surface { tex, rect, clip: None, frosted: false, alpha: 1.0, veil: 1.0 }];
+            let mut items = vec![Item::Surface { tex, rect, clip: None, frosted: false, alpha: 1.0, veil: 1.0, hole: None }];
             let hash = self.frame_hash(&shell, &items);
             self.frame_skipped = self.allow_skip && hash == self.last_hash;
             self.last_hash = hash;
@@ -89,7 +89,7 @@ impl State {
             let [fx0, fy0, fx1, fy1] = self.world;
             let rect = [fx0, fy0, fx1 - fx0, fy1 - fy0];
             let tex = &self.shot_freeze.as_ref().unwrap().tex;
-            let mut items = vec![Item::Surface { tex, rect, clip: None, frosted: false, alpha: 1.0, veil: 1.0 }];
+            let mut items = vec![Item::Surface { tex, rect, clip: None, frosted: false, alpha: 1.0, veil: 1.0, hole: None }];
             let hash = self.frame_hash(&shell, &items);
             self.frame_skipped = self.allow_skip && hash == self.last_hash;
             self.last_hash = hash;
@@ -108,6 +108,7 @@ impl State {
             return Some(self.renderer.render(&target, &items, &shell));
         }
         self.renderer.set_glass_adapt(self.theme.glass.adapt);
+        self.renderer.set_drop_glass(self.theme.glass.drop);
         self.renderer.set_corners(self.theme.ui.corners);
         // shell: Dock, Quick Settings, labels
         let (bar_p, bar_l) = self.bar_draw();
@@ -302,7 +303,8 @@ impl State {
         // over all of the shell: the icon of a program that is starting, on its way to the pointer
         self.launch_panels(&mut shell);
         self.pinning_panels(&mut shell);
-        let mut items = build_items(&self.wins, &self.popups, &self.surfaces, ime, focus, &docks, &title_panels, &self.theme, self.hover_btn, (self.corner.0, self.corner.1.x), shells, desktop, desk_over, &self.ghosts, self.renderer.scale().max(1.0), &self.rules, (self.ws_pos.x, self.size[0]), &ov);
+        let asleep = self.sleeping_windows();
+        let mut items = build_items(&self.wins, &self.popups, &self.surfaces, ime, focus, &docks, &title_panels, &self.theme, self.hover_btn, (self.corner.0, self.corner.1.x), shells, desktop, desk_over, &self.ghosts, self.renderer.scale().max(1.0), &self.rules, (self.ws_pos.x, self.size[0]), &ov, &asleep);
         super::overview_draw::Src { wins: &self.wins, surfaces: &self.surfaces, titles: &title_panels, theme: &self.theme, rules: &self.rules }.items(&ov, self.overview.wall.as_ref().map(|w| &w.1), &mut items);
         if let Some(l) = &preview {
             items.extend(crate::dock::preview_items(l, &self.wins, &self.surfaces, self.theme.dark, self.theme.accent));
@@ -314,12 +316,12 @@ impl State {
         if let Some(n) = self.dnd_icon.as_ref().and_then(|s| self.surfaces.get(&s.id())) {
             if let (Some(tex), Some(sz)) = (n.tex.as_deref(), n.logical_size()) {
                 let r = [self.mouse[0] + self.dnd_icon_off[0], self.mouse[1] + self.dnd_icon_off[1], sz[0], sz[1]];
-                items.push(Item::Surface { tex, rect: r, clip: None, frosted: false, alpha: 1.0, veil: 1.0 });
+                items.push(Item::Surface { tex, rect: r, clip: None, frosted: false, alpha: 1.0, veil: 1.0, hole: None });
             }
         }
         // the picked area's picture, over everything the screen shows
         if let Some(e) = &self.shot_edit {
-            items.push(Item::Surface { tex: e.tex(), rect: e.rect(), clip: None, frosted: false, alpha: 1.0, veil: 1.0 });
+            items.push(Item::Surface { tex: e.tex(), rect: e.rect(), clip: None, frosted: false, alpha: 1.0, veil: 1.0, hole: None });
         }
         // the opening of the session (the desktop slides in) and the wallpaper's view (parallax, the opening's zoom)
         if let Some(r) = intro {
@@ -518,7 +520,7 @@ impl State {
                     h.write(bytemuck::cast_slice(bbox));
                 }
                 Item::Opaque(_) => {}
-                Item::Surface { tex, rect, clip, frosted, alpha, veil } => {
+                Item::Surface { tex, rect, clip, frosted, alpha, veil, hole } => {
                     h.write_u8(1);
                     h.write_u32(veil.to_bits());
                     h.write_u32(alpha.to_bits());
@@ -526,6 +528,9 @@ impl State {
                     h.write_u64(tex.generation());
                     h.write(bytemuck::cast_slice(rect));
                     h.write_u8(*frosted as u8);
+                    if let Some(hole) = hole {
+                        h.write(bytemuck::cast_slice(hole));
+                    }
                     if let Some((r, rad)) = clip {
                         h.write(bytemuck::cast_slice(r));
                         h.write_u32(rad.to_bits());

@@ -32,13 +32,20 @@ struct Globals {
     // genie warp: window rect (x, y, w, h); (progress, dock x, dock y, icon width)
     warp: vec4<f32>,
     genie: vec4<f32>,
+    // liquid glass, finer settings (`theme::DropGlass::uniforms`):
+    // a = (edge curve, reflection, brightness, clear rim)
+    drop_a: vec4<f32>,
+    // b = (light direction x, y, bottom light, inner glow)
+    drop_b: vec4<f32>,
+    // c = (bright line inset px, dark line width px, soft shade reach px, 1 = dark outline)
+    drop_c: vec4<f32>,
     panels: array<Panel, 576>,
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var bg: texture_2d<f32>;
 @group(0) @binding(2) var bgs: sampler;
-// Lucide icon atlas: 16x16 cells of 64px (mip chain rasterised per level), white with alpha
+// Lucide icon atlas: 16 columns x 32 rows of 64px cells (mip chain rasterised per level), white with alpha
 @group(0) @binding(3) var atlas: texture_2d<f32>;
 
 // UI text atlas (R8 coverage): shelf-packed rasterised lines
@@ -184,7 +191,78 @@ fn auto_amount(l: f32) -> f32 {
     return smoothstep(0.55, 0.80, l);
 }
 
+// The tint of a glass plate. The Auto style of a clear icon (a negative dispersion) goes from the pale frost to the smoky
+// glass of Contrast over a light picture, so that the white symbol on it reads (keep the two tints with
+// `ClearStyle::plate_tint`); one decision for the whole icon, from the picture behind its middle, as the symbol makes it.
+fn plate_tint(pn: Panel) -> vec4<f32> {
+    var tint = pn.tint;
+    if (pn.fx.y < -0.5) {
+        let k = auto_amount(luma(blur_bg(pn.rect.xy, pn.rect.z * 0.8)));
+        let smoky = select(vec4(0.26, 0.27, 0.32, 0.34), vec4(0.06, 0.06, 0.08, 0.55), pn.fx.y < -1.5);
+        tint = mix(tint, smoky, k);
+    }
+    return tint;
+}
+
+// The plate of a clear icon (a fx.w of -2, see `push_app_icon`): glass after the Shadertoy "Apple Liquid Glass" (WftXD2),
+// measured in a plate of 200 px and scaled to the one drawn. The picture is taken from further in at the rim (twice as
+// near the middle at the very edge, none at 12% of the side in), blurred wide, then darkened a little and lifted: milk.
+// A white glow runs along the edge, even all the way round, and nothing else: no dark line, no lit side.
+fn icon_glass(px: vec2<f32>, pn: Panel, sd: f32) -> vec3<f32> {
+    let side = 2.0 * min(pn.rect.z, pn.rect.w);
+    let u = side / 200.0;
+    let depth = max(-sd, 0.0) / u;                       // reference px inside the edge
+    let inner = smoothstep(35.0, 0.0, 25.0 - depth);      // 1 inside, 0 outside the lens band
+    let scale = 0.5 + 0.5 * smoothstep(0.5, 1.0, inner);
+    let src = pn.rect.xy + (px - pn.rect.xy) * scale;
+    var col = blur_bg(src, side * 0.10);
+    col = saturate_col(col, select(pn.extra.w, 1.15, pn.extra.w <= 0.0));
+    let tint = plate_tint(pn);
+    // light plates are lifted by 0.2, smoky ones hardly at all
+    let lift = mix(0.04, 0.2, smoothstep(0.10, 0.40, luma(tint.rgb)));
+    col = col * 0.7 + lift;
+    col = mix(col, tint.rgb, tint.a * 0.5);
+    let glow = smoothstep(0.0, 30.0, 10.0 - depth);
+    return col + vec3(0.9 * glow);
+}
+
+// Liquid glass of the panels (a fx.w of -1), after the Shadertoy "Liquid glASS" (tfyXRz): the normal stands straight at the
+// viewer inside and turns out to the edge (`s`), the picture is taken through it by Snell's law with a split per colour,
+// and Fresnel mixes in a reflection weighted by GGX, which is nothing at the edge: so the rim goes dark, like the edge of
+// a drop. On top of that, as in the version the user tuned: a thin black line and a soft shade that run along the SIDES
+// only (the top and bottom stay clear), and the lit spec line of the shell's glass just inside them.
+fn drop_glass(px: vec2<f32>, pn: Panel, sd: f32, n: vec2<f32>) -> vec3<f32> {
+    let bezel = max(abs(pn.params.z), 1.0);
+    let depth = max(-sd, 0.0);
+    // the dark sides' strengths are the style's, in color2 with a 1 in w; a panel that sets none gets the defaults
+    let own = pn.color2.w > 0.5;
+    let d = DropP(g.drop_a, g.drop_b, g.drop_c, vec4(select(3.0, pn.color2.x, own), select(0.25, pn.color2.y, own), select(6.0, pn.color2.z, own), 0.0));
+    // how far the ray goes: the panel's own refraction, as the farthest the edge bends it
+    let o = drop_optics(depth, bezel, pn.params.w * 0.9, clamp(pn.fx.y * 2.0, 0.0, 0.6), n, d.a.x);
+    let br = pn.fx.x;
+    let br_rim = br * (1.0 - d.a.w * sqrt(o.s));
+    var col: vec3<f32>;
+    if (o.s < 0.002) {
+        col = blur_bg(px, br);
+    } else {
+        col = vec3(blur_bg(px + o.r, br_rim).r, blur_bg(px + o.g, br_rim).g, blur_bg(px + o.bl, br_rim).b);
+    }
+    var col2 = drop_mix(col, blur_bg(px + o.mirror, br * 1.5 + 2.0), o, d);
+
+    col2 = saturate_col(col2, select(pn.extra.w, 1.15, pn.extra.w <= 0.0));
+    let tint = plate_tint(pn);
+    col2 = mix(col2, tint.rgb, tint.a) + d.a.z;
+    if (pn.params.z < 0.0) {
+        let k = bitcast<f32>(g.flags.z) * smoothstep(0.38, 0.85, luma(col2));
+        let shade = col2 * mix(vec3(1.0), vec3(0.62, 0.68, 0.78), k);
+        col2 = mix(vec3(luma(shade)), shade, 1.0 + 0.25 * k);
+    }
+    return drop_light(col2, depth, bezel, n, d, pn.fx.z, 1.0);
+}
+
 fn shade_glass(px: vec2<f32>, pn: Panel, sd: f32, n: vec2<f32>, base: vec3<f32>) -> vec3<f32> {
+    if (pn.fx.w < -1.5) { return icon_glass(px, pn, sd); }
+    if (pn.fx.w < 0.0) { return drop_glass(px, pn, sd, n); }
     let bezel = abs(pn.params.z);
     let depth = -sd;                       // px inside the shape
     let t = depth / max(bezel, 1.0);       // 0 at edge .. 1 at bezel limit
@@ -211,15 +289,7 @@ fn shade_glass(px: vec2<f32>, pn: Panel, sd: f32, n: vec2<f32>, base: vec3<f32>)
 
     col = saturate_col(col, select(pn.extra.w, 1.15, pn.extra.w <= 0.0));
     // tint + slight lift
-    var tint = pn.tint;
-    if (pn.fx.y < -0.5) {
-        // the Auto style: over a light picture the pale frost becomes the smoky glass of Contrast, so that the white symbol
-        // on it reads (keep the two tints with `ClearStyle::plate_tint`); one decision for the whole icon, from the
-        // picture behind its middle, as the symbol makes it
-        let k = auto_amount(luma(blur_bg(pn.rect.xy, pn.rect.z * 0.8)));
-        let smoky = select(vec4(0.26, 0.27, 0.32, 0.34), vec4(0.06, 0.06, 0.08, 0.55), pn.fx.y < -1.5);
-        tint = mix(tint, smoky, k);
-    }
+    let tint = plate_tint(pn);
     col = mix(col, tint.rgb, tint.a);
     col = col * 1.0 + 0.015;
     // adaptive shade: over a bright backdrop the glass darkens, so white content stays readable
@@ -236,16 +306,7 @@ fn shade_glass(px: vec2<f32>, pn: Panel, sd: f32, n: vec2<f32>, base: vec3<f32>)
     // Liquid glass (a negative fx.w, see `GlassStyle::panel`): lit from above. A crisp bright line along the top edge,
     // a fainter one along the bottom where the light comes out again, the sides almost dark, no shaded inner edge:
     // clear glass with a thin specular rim instead of a glowing frame.
-    let liquid = pn.fx.w < 0.0;
-    if (depth < 40.0 && liquid) {
-        let nd = dot(n, normalize(vec2(-0.22, -1.0)));
-        let edge = exp(-depth / 0.6);
-        let inner = exp(-depth / 3.2);
-        let top = pow(max(nd, 0.0), 2.2);
-        let bottom = pow(max(-nd, 0.0), 3.0) * 0.42;
-        let rim_k = mix(1.0, 0.45, smoothstep(0.45, 0.9, luma(col)));
-        col += vec3(1.0) * rim_k * (edge * (0.10 + 0.85 * (top + bottom)) + inner * 0.10 * top) * pn.fx.z;
-    } else if (depth < 40.0) {
+    if (depth < 40.0) {
         let L = normalize(vec2(-0.6, -0.8));
         let nd = dot(n, L);
         // edge sharpness rides in the fractional part of the kind: 0 = soft, 1 = a crisp hairline
@@ -684,7 +745,7 @@ fn apply_panel_raw(i: u32, px: vec2<f32>, acc_in: vec4<f32>) -> vec4<f32> {
             } else {
                 let id = u32(pn.params.z + 0.5);
                 let cell = vec2(f32(id % 16u), f32(id / 16u));
-                let uv = (cell + clamp(u, vec2(0.003), vec2(0.997))) / 16.0;
+                let uv = (cell + clamp(u, vec2(0.003), vec2(0.997))) / vec2(16.0, 32.0);
                 let lod = clamp(log2(64.0 / max(2.0 * pn.rect.z * g.scale, 1.0)), 0.0, 3.0);
                 a = textureSampleLevel(atlas, bgs, uv, lod).a;
             }
@@ -987,6 +1048,7 @@ fn fs_frame(in: VOut) -> @location(0) vec4<f32> {
 // One client surface (window, subsurface or popup). panels[0] describes it:
 //   rect = quad (centre, half size, logical px), params.x = clip corner radius,
 //   params.y bit0 = opaque (ignore alpha), bit1 = frosted backdrop behind translucent pixels, params.z = veil (0 = none),
+//   bit2 = no frost inside the rect in tint (centre, half size): a surface of the program lies under it there,
 //   extra.x = 1 when clipped to the rounded rect in color2 (centre, half size)
 @fragment
 fn fs_surface(in: VOut) -> @location(0) vec4<f32> {
@@ -1010,12 +1072,29 @@ fn fs_surface(in: VOut) -> @location(0) vec4<f32> {
     }
     var rgb = s.rgb;
     var a = s.a;
-    if ((flags & 2u) != 0u && a < 1.0) {
+    let under = (flags & 4u) != 0u;
+    let in_hole = under && all(abs(q - pn.tint.xy) < pn.tint.zw);
+    if ((flags & 2u) != 0u && a < 1.0 && !in_hole) {
         // translucent client: frosted glass behind it (blurred wallpaper), like macOS vibrancy. Only where the program
         // painted something: the empty margin round a popup (room for its shadow) stays clear instead of becoming a
         // coloured card, and a faint shadow gets only a faint frost
-        let behind = saturate_col(blur_bg(q, 18.0), 1.2) * 0.97 + vec3(0.01);
-        let k = smoothstep(0.03, 0.55, a);
+        // liquid: in a band along the window's rim the wallpaper is bent as by the edge of a lens, sharper there,
+        // and the very edge catches the light
+        var at = q;
+        var t = 0.0;
+        if (pn.extra.x > 0.5) {
+            let p = q - pn.color2.xy;
+            let sd = sd_smooth(p, pn.color2.zw, pn.params.x);
+            t = clamp(1.0 + sd / 28.0, 0.0, 1.0);
+            if (t > 0.0) {
+                let grad = vec2(sd_smooth(p + vec2(1.0, 0.0), pn.color2.zw, pn.params.x) - sd_smooth(p - vec2(1.0, 0.0), pn.color2.zw, pn.params.x),
+                                sd_smooth(p + vec2(0.0, 1.0), pn.color2.zw, pn.params.x) - sd_smooth(p - vec2(0.0, 1.0), pn.color2.zw, pn.params.x));
+                at = q - normalize(grad + vec2(0.00001)) * t * t * 30.0;
+            }
+        }
+        let behind = saturate_col(blur_bg(at, mix(18.0, 5.0, t)), 1.2) * 0.97 + vec3(0.01 + 0.16 * t * t * t * t);
+        // (round a surface of the program's own the thinnest veil is frosted whole: nothing but the wallpaper may show)
+        let k = select(smoothstep(0.03, 0.55, a), smoothstep(0.02, 0.14, a), under);
         rgb = s.rgb + behind * (1.0 - a) * k;
         a = a + (1.0 - a) * k;
     }

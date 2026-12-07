@@ -701,23 +701,46 @@ struct Icon {
     custom: bool,
     size: f32,
     action: Option<String>,
+    /// battery only: the power in watts beside the icon
+    watts: bool,
+}
+
+/// Room for the watts text beside a battery icon.
+const WATTS_W: f32 = 42.0;
+
+impl Icon {
+    /// The watts text, when this is a battery that is asked to show it and the machine reports a power.
+    fn watts_text(&self, c: &BarCtx) -> Option<String> {
+        if !self.watts || c.vertical || self.kind != "battery" {
+            return None;
+        }
+        let w = c.sys.power_w.filter(|w| *w >= 0.5)?;
+        let charging = c.sys.battery.is_some_and(|(_, ch)| ch);
+        Some(format!("{}{:.1} W", if charging { "+" } else { "\u{2212}" }, w))
+    }
 }
 
 impl Widget for Icon {
     fn kind(&self) -> &'static str {
         self.kind
     }
-    fn width(&self, _: &BarCtx) -> f32 {
-        36.0
+    fn width(&self, c: &BarCtx) -> f32 {
+        36.0 + if self.watts_text(c).is_some() { WATTS_W } else { 0.0 }
     }
-    fn parts(&self, _: &BarCtx) -> Vec<f32> {
-        if self.action.is_some() { vec![36.0] } else { Vec::new() }
+    fn parts(&self, c: &BarCtx) -> Vec<f32> {
+        if self.action.is_some() { vec![self.width(c)] } else { Vec::new() }
     }
     fn draw(&self, c: &BarCtx, r: [f32; 4], lit: Option<usize>, out: &mut Drawn) {
         if lit.is_some() {
             highlight(c, r, out, r[0], r[2]);
         }
-        glyph(c, r, out, &self.icon_for(c.sys), r[0] + r[2] / 2.0, self.size);
+        match self.watts_text(c) {
+            Some(t) => {
+                glyph(c, r, out, &self.icon_for(c.sys), r[0] + 18.0, self.size);
+                label(c, r, out, &t, r[0] + 32.0, 12.0, false, Align::Left);
+            }
+            None => glyph(c, r, out, &self.icon_for(c.sys), r[0] + r[2] / 2.0, self.size),
+        }
     }
     fn click(&mut self, _: &BarCtx, _: [f32; 4], _: usize, _: f32) -> Option<BarClick> {
         self.action.clone().map(BarClick::Action)
@@ -753,6 +776,7 @@ pub fn status_icon(name: &str, sys: &crate::sysctl::SysInfo) -> String {
             _ => "volume-2",
         },
         "battery" => match sys.battery {
+            Some(_) if sys.usb_c => "battery-usb-c",
             Some((_, true)) => "battery-charging",
             Some((p, _)) if p < 20 => "battery-low",
             Some((p, _)) if p < 60 => "battery-medium",
@@ -1072,7 +1096,7 @@ pub fn create(spec: &WidgetSpec) -> Option<Box<dyn Widget>> {
         Some("none") | Some("") | None => None,
         Some(a) => Some(a.to_string()),
     };
-    let ic = |kind: &'static str, default: &str, action: Option<String>| -> Box<dyn Widget> { Box::new(Icon { kind, icon: icon(default), custom: spec.str("icon").is_some(), size: spec.n("size"), action }) };
+    let ic = |kind: &'static str, default: &str, action: Option<String>| -> Box<dyn Widget> { Box::new(Icon { kind, icon: icon(default), custom: spec.str("icon").is_some(), size: spec.n("size"), action, watts: kind == "battery" && spec.flag("watts") }) };
     Some(match spec.kind.as_str() {
         "logo" => Box::new(Logo { icon: icon("layout-grid"), pack_icon: spec.s("pack_icon") }),
         "title" => Box::new(Title),
@@ -1277,7 +1301,7 @@ fn kind_options(kind: &str) -> Vec<Opt> {
         "dock" => dock_options(),
         "logo" => vec![pick("icon", "Icon", ICONS, 0), pack_icon_opt()],
         "clock" => vec![text("format", "Format", "%a %e %b %l:%M %P"), text("format2", "Second line", ""), pick("action", "On click", ACTIONS, 0)],
-        "battery" => vec![num("size", "Icon size", 12.0, 28.0, 19.0), pick("action", "On click", ACTIONS, 0)],
+        "battery" => vec![num("size", "Icon size", 12.0, 28.0, 19.0), flag("watts", "Show power (watts)", false), pick("action", "On click", ACTIONS, 0)],
         "wifi" | "bluetooth" | "volume" | "notifications" | "bell" => vec![num("size", "Icon size", 12.0, 28.0, 17.0), pick("action", "On click", ACTIONS, 0)],
         "search" => vec![num("size", "Icon size", 12.0, 28.0, 17.0), pick("action", "On click", ACTIONS, 1)],
         "button" => vec![pick("icon", "Icon", ICONS, 10), num("size", "Icon size", 12.0, 28.0, 17.0), pick("action", "On click", ACTIONS, 0)],

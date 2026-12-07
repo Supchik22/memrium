@@ -1,7 +1,10 @@
 pub mod apprules;
+pub mod quickmore;
+pub mod phonerules;
 pub mod softapps;
 pub mod audiotap;
 pub mod apps;
+pub mod appscope;
 pub mod archive;
 pub mod cctiles;
 pub mod controlcenter;
@@ -58,5 +61,6 @@ pub mod thumbs;
 pub mod thumbcache;
 pub mod tray;
 pub mod video;
+pub mod solid;
 pub mod wallpapers;
 pub mod widget;

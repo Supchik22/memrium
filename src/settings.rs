@@ -23,6 +23,8 @@ const PAGE_BAR: f32 = 30.0;
 mod general;
 #[path = "settings_more.rs"]
 mod more;
+#[path = "settings_phone.rs"]
+mod phone;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Page {
@@ -50,9 +52,10 @@ enum Page {
     Power,
     Programs,
     Privacy,
+    Phone,
 }
 
-const PAGES: [(Page, &str, &str); 24] = [
+const PAGES: [(Page, &str, &str); 25] = [
     (Page::General, "General", "settings"),
     (Page::Themes, "Themes", "layers"),
     (Page::Displays, "Displays", "monitor"),
@@ -77,6 +80,7 @@ const PAGES: [(Page, &str, &str); 24] = [
     (Page::Power, "Power & Battery", "battery-full"),
     (Page::Programs, "Programs", "layout-panel-left"),
     (Page::Privacy, "Privacy", "shield-check"),
+    (Page::Phone, "Phone", "smartphone"),
 ];
 
 /// A page's icon in our icon pack: the icon System Settings has for the same thing, or the nearest for the shell's own
@@ -105,6 +109,7 @@ fn page_icon(page: Page) -> &'static str {
         Page::Cursor => "preferences-desktop-cursors",
         Page::Keys => "preferences-desktop-keyboard",
         Page::Privacy => "preferences-security",
+        Page::Phone => "phone",
         Page::General => "applications-system",
         Page::About => "ktip",
     }
@@ -131,6 +136,7 @@ fn page_tone(page: Page) -> chebrium::style::Tone {
         Page::Power => Success,
         Page::Programs => Indigo,
         Page::Privacy => Success,
+        Page::Phone => Info,
         Page::General => Grey,
         Page::Displays => Info,
         Page::Mouse => Grey,
@@ -237,6 +243,8 @@ pub struct Settings {
     sb_drag: Option<f32>,
     /// Glass page: 0 = windows & menus, then one entry per glass panel
     glass_target: usize,
+    /// the backdrop of the Glass page's sample (`GLASS_BACKS`)
+    glass_back: usize,
     panels: PanelsState,
     /// the custom accent colour editor is open
     accent_open: bool,
@@ -252,6 +260,8 @@ pub struct Settings {
     /// Programs page: the rules per program (`app-rules.toml`) and the name being typed for a new one
     rules: crate::apprules::Rules,
     rule_name: String,
+    /// Phone page: the choices about the phone's programs
+    phone: crate::phonerules::Page,
     /// glass samples of the Glass page: they must be drawn in the shell layer, above the window, to refract the
     /// backdrop the page paints. (panels, labels)
     pub preview_shell: (Vec<Panel>, Vec<Label>),
@@ -280,7 +290,7 @@ struct PanelsState {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { open: false, page: Page::Appearance, ui: State::default(), wall_row: 0, query: String::new(), side_scroll: Spring::new(0.0, 420.0, 1.0), side_hl: None, side_t: Vec::new(), side_max: 0.0, side_drag: None, over_side: false, scroll: Spring::new(0.0, 420.0, 1.0), max_scroll: 0.0, sb_drag: None, glass_target: 0, panels: PanelsState::default(), accent_hsv: None, accent_open: false, gtk_note: String::new(), anim_page: None, display_sel: 0, share: Default::default(), rules: crate::apprules::Rules::load(), rule_name: String::new(), preview_shell: (Vec::new(), Vec::new()), chrome: None, corner: 0.0, drag: Vec::new() }
+        Settings { open: false, page: Page::Appearance, ui: State::default(), wall_row: 0, query: String::new(), side_scroll: Spring::new(0.0, 420.0, 1.0), side_hl: None, side_t: Vec::new(), side_max: 0.0, side_drag: None, over_side: false, scroll: Spring::new(0.0, 420.0, 1.0), max_scroll: 0.0, sb_drag: None, glass_target: 0, glass_back: 0, panels: PanelsState::default(), accent_hsv: None, accent_open: false, gtk_note: String::new(), anim_page: None, display_sel: 0, share: Default::default(), rules: crate::apprules::Rules::load(), rule_name: String::new(), phone: Default::default(), preview_shell: (Vec::new(), Vec::new()), chrome: None, corner: 0.0, drag: Vec::new() }
     }
 }
 
@@ -302,12 +312,16 @@ impl Settings {
     /// Jump to a page by index (debug / deep links).
     pub fn set_page(&mut self, i: usize) {
         self.page = PAGES[i.min(PAGES.len() - 1)].0;
+        if self.page == Page::Phone {
+            self.phone = crate::phonerules::Page::load();
+        }
     }
 
     pub fn open(&mut self) {
         self.open = true;
         // the file may have been edited by hand since
         self.rules = crate::apprules::Rules::load();
+        self.phone = crate::phonerules::Page::load();
     }
 
     pub fn close(&mut self) {
@@ -444,7 +458,7 @@ impl Settings {
             ("LOOK", &[Page::Themes, Page::Appearance, Page::Glass, Page::Wallpaper, Page::Icons, Page::Programs]),
             ("DESKTOP", &[Page::Layout, Page::Panels, Page::Notifications, Page::Osd, Page::DateTime]),
             ("WINDOWS", &[Page::Windows, Page::Animations]),
-            ("DEVICES", &[Page::Displays, Page::Sound, Page::Network, Page::Power, Page::Mouse, Page::Touchpad, Page::Cursor, Page::Keys]),
+            ("DEVICES", &[Page::Displays, Page::Sound, Page::Network, Page::Power, Page::Mouse, Page::Touchpad, Page::Cursor, Page::Keys, Page::Phone]),
             ("SYSTEM", &[Page::Privacy, Page::General, Page::About]),
         ];
         let mut rows: Vec<(Option<&str>, Option<&(Page, &str, &str)>)> = Vec::new();
@@ -537,6 +551,10 @@ impl Settings {
             ui.text(r[0] + 44.0, r[1] + r[3] / 2.0 + 5.0, name, 13.5, selected, ink, 0.95, Align::Left);
             if ui.click && visible && ui.hit(r) && !selected {
                 self.page = page;
+                if page == Page::Phone {
+                    // the daemon adds programs as they first send something
+                    self.phone = crate::phonerules::Page::load();
+                }
                 self.scroll.x = 0.0;
                 self.scroll.v = 0.0;
                 self.scroll.target = 0.0;
@@ -604,6 +622,10 @@ impl Settings {
                 self.scroll.target = 0.0;
             }
         }
+        // the Glass page keeps its title and its sample at the top; only the controls under them scroll
+        let rest = y + PAGE_TOP + if unified { 8.0 } else { 0.0 };
+        let sample = [cx0, rest + 40.0, cw, ((view_bot - view_top) * 0.32).clamp(160.0, 240.0)];
+        let page_top = if self.page == Page::Glass { sample[1] + sample[3] + 10.0 } else { view_top };
         match self.page {
             Page::General => general::page_general(&mut ui, ctx, cx0, py - 26.0, cw, &mut actions),
             Page::Themes => general::page_themes(&mut ui, ctx, cx0, py - 26.0, cw, &mut actions, &mut self.share),
@@ -618,10 +640,17 @@ impl Settings {
             Page::Power => more::page_power(&mut ui, ctx, cx0, py - 26.0, cw, &mut actions),
             Page::Privacy => more::page_privacy(&mut ui, ctx, cx0, py - 26.0, cw, &mut actions),
             Page::Programs => more::page_programs(&mut ui, ctx, cx0, py - 26.0, cw, &mut self.rules, &mut self.rule_name),
+            Page::Phone => phone::page_phone(&mut ui, cx0, py - 26.0, cw, &mut self.phone),
             Page::Mouse => general::page_mouse(&mut ui, ctx, cx0, py - 26.0, cw),
             Page::Touchpad => general::page_touchpad(&mut ui, ctx, cx0, py - 26.0, cw),
             Page::Cursor => general::page_cursor(&mut ui, ctx, cx0, py - 26.0, cw),
-            Page::Glass => glass_prev = Some(page_glass(&mut ui, ctx, cx0, py - 26.0, cw, &mut self.glass_target)),
+            Page::Glass => {
+                // rows scrolled under the pinned sample take no clicks
+                let click = ui.click;
+                ui.click = click && ui.mouse[1] >= page_top;
+                glass_prev = Some(page_glass(&mut ui, ctx, cx0, page_top - 72.0 - sy, cw, &mut self.glass_target));
+                ui.click = click;
+            }
             Page::Panels => page_panels(&mut ui, ctx, cx0, py - 26.0, cw, &mut self.panels),
             Page::Wallpaper => {
                 let rows = (ctx.walls.len() + 3) / 4;
@@ -634,16 +663,7 @@ impl Settings {
             Page::Icons => icon_prev = Some(page_icons(&mut ui, ctx, cx0, py - 26.0, cw)),
             Page::About => page_about(&mut ui, cx0, py - 26.0),
         }
-        // the Glass page's sample sits in the page, below the controls: its backdrop scrolls (and is cut) with the page
-        // like everything else, and the glass shapes, which live in the shell layer, are cut to the page's view by hand
-        let mut sample_bottom = f32::MIN;
-        if let Some((style, py)) = &glass_prev {
-            let from = (shell_p.len(), shell_l.len());
-            glass_preview(&mut ui, [cx0, *py, cw, 250.0], style, &mut shell_p, &mut shell_l);
-            sample_bottom = *py + 250.0;
-            let view = [x + SIDEBAR, view_top, win_w - SIDEBAR, view_bot - view_top];
-            cut_shell(&mut shell_p, &mut shell_l, from, view);
-        }
+        let mut sample_bottom = glass_prev.as_ref().map_or(f32::MIN, |(_, end)| *end);
         if let Some(r) = icon_prev {
             let from = (shell_p.len(), shell_l.len());
             icon_preview(&mut ui, ctx, r, &mut shell_p, &mut shell_l);
@@ -651,7 +671,13 @@ impl Settings {
             cut_shell(&mut shell_p, &mut shell_l, from, [x + SIDEBAR, view_top, win_w - SIDEBAR, view_bot - view_top]);
         }
         if scrolls {
-            let bottom = ui.d.cull(mark, view_top, view_bot).max(sample_bottom);
+            let bottom = ui.d.cull(mark, page_top, view_bot).max(sample_bottom);
+            // (drawn after the cut, so it stays whole above the scrolled controls)
+            if let Some((style, _)) = &glass_prev {
+                ui.text(cx0, rest + 26.0, "Glass", 22.0, true, ink, 0.97, Align::Left);
+                ui.segmented([cx0 + cw - 320.0, rest + 6.0, 320.0, 28.0], &GLASS_BACKS, &mut self.glass_back);
+                glass_preview(&mut ui, sample, style, ctx.theme.dark, self.glass_back, &mut shell_p, &mut shell_l);
+            }
             // how far the page could still go: what hangs below the window now, plus a margin
             self.max_scroll = (bottom + 24.0 - view_bot).max(0.0) + self.scroll.x;
             if self.scroll.target > self.max_scroll {
@@ -659,8 +685,8 @@ impl Settings {
             }
             if self.max_scroll > 1.0 {
                 // the scroll bar: a thumb along the right edge of the window, dragged or clicked
-                let track = [x + win_w - 14.0, view_top + 4.0, 8.0, view_bot - view_top - 8.0];
-                let frac = (view_bot - view_top) / (view_bot - view_top + self.max_scroll);
+                let track = [x + win_w - 14.0, page_top + 4.0, 8.0, view_bot - page_top - 8.0];
+                let frac = (view_bot - page_top) / (view_bot - page_top + self.max_scroll);
                 let th = (track[3] * frac).max(36.0);
                 let ty = track[1] + (track[3] - th) * (self.scroll.x / self.max_scroll).clamp(0.0, 1.0);
                 let thumb = [track[0], ty, track[2], th];
@@ -973,8 +999,9 @@ fn accent_custom(ui: &mut Ui, ctx: &mut SettingsCtx, hsv: &mut Option<[f32; 3]>,
     *hsv = Some(cur);
 }
 
+/// The controls of the Glass page (its title and sample are pinned above them). Returns the style to show in the sample
+/// and where the controls end.
 fn page_glass(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw: f32, target: &mut usize) -> (theme::GlassStyle, f32) {
-    ui.text(x, y + 52.0, "Glass", 22.0, true, ui.ink, 0.97, Align::Left);
     // panels drawn as glass (taskbars) can have glass of their own, separate from windows and menus
     let glass_bars: Vec<usize> = ctx.theme.bars.iter().enumerate().filter(|(_, b)| b.surface == BarSurface::Glass).map(|(i, _)| i).collect();
     let mut dy = 0.0;
@@ -989,12 +1016,12 @@ fn page_glass(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw: f32, targe
     } else {
         *target = 0;
     }
-    // where the sample goes below the controls
+    // where the controls end
     let below = |g: &theme::GlassStyle, base: f32| match g.mode {
         GlassMode::Flat => base + 190.0,
         GlassMode::Paper | GlassMode::Wood | GlassMode::Clay => base + 310.0,
         GlassMode::Glass => base + 230.0,
-        GlassMode::Liquid => base + 430.0,
+        GlassMode::Liquid => base,
         GlassMode::Custom => base + 620.0,
     };
     if *target >= 1 {
@@ -1008,8 +1035,8 @@ fn page_glass(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw: f32, targe
         dy += 40.0;
         match bar.glass.as_mut() {
             Some(g) => {
-                glass_editor(ui, g, x, y + dy, cw);
-                (g.clone(), below(g, y + dy))
+                let end = glass_editor(ui, g, x, y + dy, cw, false);
+                (g.clone(), end.unwrap_or_else(|| below(g, y + dy)))
             }
             None => {
                 ui.text(x, y + 86.0 + dy, "This panel uses the glass set for windows and menus.", 12.5, false, ui.ink, 0.6, Align::Left);
@@ -1017,60 +1044,127 @@ fn page_glass(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw: f32, targe
             }
         }
     } else {
-        glass_editor(ui, &mut ctx.theme.glass, x, y + dy, cw);
-        (ctx.theme.glass.clone(), below(&ctx.theme.glass, y + dy))
+        let end = glass_editor(ui, &mut ctx.theme.glass, x, y + dy, cw, true);
+        (ctx.theme.glass.clone(), end.unwrap_or_else(|| below(&ctx.theme.glass, y + dy)))
     }
 }
 
-/// A live sample of glass: a colourful backdrop painted into the window, and glass shapes in the style above it.
-/// The glass has to refract the backdrop, so it goes into `sp` / `sl` (the shell layer, drawn over the window).
-fn glass_preview(ui: &mut Ui, r: [f32; 4], g: &theme::GlassStyle, sp: &mut Vec<Panel>, sl: &mut Vec<Label>) {
-    let s = (r[2] / 400.0).min(r[3] / 220.0);
-    let (ox, oy) = (r[0] + (r[2] - 400.0 * s) / 2.0, r[1] + (r[3] - 220.0 * s) / 2.0);
+/// The backdrops the Glass page's sample can stand on.
+const GLASS_BACKS: [&str; 4] = ["Mixed", "Colours", "White", "Black"];
+
+/// A live sample of glass: a backdrop painted into the window (`back` of `GLASS_BACKS`; Mixed has colours, white and
+/// black side by side), and over it glass shapes in the style: tiles, a menu, a tooltip. The glass has to refract the
+/// backdrop, so it goes into `sp` / `sl` (the shell layer, drawn over the window).
+fn glass_preview(ui: &mut Ui, r: [f32; 4], g: &theme::GlassStyle, dark: bool, back: usize, sp: &mut Vec<Panel>, sl: &mut Vec<Label>) {
+    const W: f32 = 640.0;
+    const H: f32 = 220.0;
+    let s = (r[2] / W).min(r[3] / H);
+    let (ox, oy) = (r[0] + (r[2] - W * s) / 2.0, r[1] + (r[3] - H * s) / 2.0);
     let rc = |x: f32, y: f32, w: f32, h: f32| [ox + x * s, oy + y * s, w * s, h * s];
-    let big = s >= 0.7;
-    // backdrop
-    ui.grad(rc(0.0, 0.0, 400.0, 220.0), 16.0 * s, [0.16, 0.30, 0.80], [0.52, 0.22, 0.66], 1.0);
-    for (cx, cy, d, c) in [(62.0, 56.0, 84.0, [1.0, 0.42, 0.58]), (336.0, 52.0, 64.0, [1.0, 0.86, 0.30]), (205.0, 150.0, 96.0, [0.20, 0.86, 0.96]), (358.0, 158.0, 62.0, [0.40, 0.90, 0.50]), (150.0, 36.0, 34.0, [1.0, 1.0, 1.0])] {
-        ui.fill(rc(cx - d / 2.0, cy - d / 2.0, d, d), d * s / 2.0, c, 0.95);
-    }
-    for i in 0..9 {
-        ui.fill(rc(0.0, 20.0 + i as f32 * 22.0, 400.0, 1.6), 0.8 * s, [1.0; 3], 0.35);
-    }
-    if big {
-        ui.text(ox + 200.0 * s, oy + 212.0 * s, "Jelly Glass 0123 — Aa Bb Cc", 17.0 * s, true, [1.0; 3], 0.95, Align::Center);
+    let big = s >= 0.6;
+    // backdrop: parts of it, each (from, width, kind: 1 colours, 2 white, 3 black)
+    let third = W / 3.0;
+    let parts: Vec<(f32, f32, usize)> = if back == 0 { vec![(0.0, third, 1), (third, third, 2), (2.0 * third, third, 3)] } else { vec![(0.0, W, back)] };
+    let base = |kind: usize| match kind {
+        2 => ([0.99, 0.99, 0.99], [0.95, 0.95, 0.96]),
+        3 => ([0.05, 0.05, 0.06], [0.0, 0.0, 0.0]),
+        _ => ([0.16, 0.30, 0.80], [0.52, 0.22, 0.66]),
+    };
+    let rad = 16.0 * s;
+    for &(px, pw, kind) in &parts {
+        let (top, low) = base(kind);
+        let (first, last) = (px <= 0.0, px + pw >= W - 0.5);
+        ui.grad(rc(px, 0.0, pw, H), if first || last { rad } else { 0.0 }, top, low, 1.0);
+        // square off the side that meets another part
+        if first && !last {
+            ui.grad(rc(px + pw - 20.0, 0.0, 20.0, H), 0.0, top, low, 1.0);
+        }
+        if last && !first {
+            ui.grad(rc(px, 0.0, 20.0, H), 0.0, top, low, 1.0);
+        }
+        // lines show how the glass bends
+        let line = match kind {
+            2 => ([0.0; 3], 0.16),
+            3 => ([1.0; 3], 0.20),
+            _ => ([1.0; 3], 0.35),
+        };
+        let inset = if first { 6.0 } else { 0.0 };
+        for i in 0..9 {
+            ui.fill(rc(px + inset, 20.0 + i as f32 * 22.0, pw - inset - if last { 6.0 } else { 0.0 }, 1.6), 0.8 * s, line.0, line.1);
+        }
+        if kind == 1 {
+            let k = pw / W;
+            for (cx, cy, d, c) in [(100.0, 56.0, 84.0, [1.0, 0.42, 0.58]), (560.0, 52.0, 64.0, [1.0, 0.86, 0.30]), (350.0, 150.0, 96.0, [0.20, 0.86, 0.96]), (580.0, 158.0, 62.0, [0.40, 0.90, 0.50]), (250.0, 36.0, 34.0, [1.0, 1.0, 1.0])] {
+                let cx = px + if k < 1.0 { 40.0 + (cx - 100.0) * 0.27 } else { cx };
+                ui.fill(rc(cx - d / 2.0, cy - d / 2.0, d, d), d * s / 2.0, c, 0.95);
+            }
+        }
+        if big {
+            let ink = if kind == 2 { [0.08, 0.09, 0.12] } else { [1.0; 3] };
+            let sample = if pw < W { "Aa Bb 0123" } else { "Jelly Glass 0123 — Aa Bb Cc" };
+            ui.text(ox + (px + pw / 2.0) * s, oy + 208.0 * s, sample, 15.0 * s, true, ink, 0.95, Align::Center);
+        }
     }
     // glass on top
     let dark_tile = [0.50, 0.55, 0.66, 0.26];
-    let tile = |x: f32, y: f32, w: f32, h: f32, t: [f32; 4]| {
+    let tile = |x: f32, y: f32, w: f32, h: f32, radius: f32| {
         let c = rc(x, y, w, h);
-        g.panel(c[0] + c[2] / 2.0, c[1] + c[3] / 2.0, c[2], c[3], c[3] / 2.0).tinted(t).adaptive()
+        g.panel(c[0] + c[2] / 2.0, c[1] + c[3] / 2.0, c[2], c[3], radius * s).tinted(dark_tile).adaptive()
     };
+    let glyph = |x: f32, y: f32, size: f32, icon: &str, a: f32| Panel::glyph(ox + x * s, oy + y * s, size * s, icon, [1.0; 3], a).auto_ink(dark_tile);
+    let word = |t: &str, x: f32, y: f32, size: f32, bold: bool, a: f32| Label::new(t, ox + x * s, oy + y * s, size * s, bold, [1.0; 3], a, Align::Left).auto_ink(dark_tile);
     // a Wi-Fi style pill with its round badge
-    sp.push(tile(26.0, 26.0, 196.0, 62.0, dark_tile));
-    let b = rc(34.0, 33.0, 48.0, 48.0);
+    sp.push(tile(24.0, 20.0, 196.0, 62.0, 31.0));
+    let b = rc(32.0, 27.0, 48.0, 48.0);
     sp.push(g.panel(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0, b[2], b[3], b[2] / 2.0).tinted([0.30, 0.35, 0.46, 0.40]).shadow(0.0, 0.0, 0.0).adaptive());
-    sp.push(Panel::glyph(b[0] + b[2] / 2.0, b[1] + b[3] / 2.0, 22.0 * s, "wifi-off", [1.0; 3], 0.95));
+    sp.push(glyph(56.0, 51.0, 22.0, "wifi-off", 0.95));
     if big {
-        sl.push(Label::new("Wi-Fi", ox + 98.0 * s, oy + 54.0 * s, 13.0 * s, true, [1.0; 3], 1.0, Align::Left));
-        sl.push(Label::new("Off", ox + 98.0 * s, oy + 72.0 * s, 11.0 * s, false, [1.0; 3], 0.7, Align::Left));
+        sl.push(word("Wi-Fi", 96.0, 48.0, 13.0, true, 1.0));
+        sl.push(word("Off", 96.0, 66.0, 11.0, false, 0.7));
     }
-    // a round button
-    let c = rc(262.0, 22.0, 70.0, 70.0);
-    sp.push(g.panel(c[0] + c[2] / 2.0, c[1] + c[3] / 2.0, c[2], c[3], c[2] / 2.0).tinted(dark_tile).adaptive());
-    sp.push(Panel::glyph(c[0] + c[2] / 2.0, c[1] + c[3] / 2.0, 26.0 * s, "moon", [1.0; 3], 0.95));
+    // round buttons
+    sp.push(tile(246.0, 16.0, 70.0, 70.0, 35.0));
+    sp.push(glyph(281.0, 51.0, 26.0, "moon", 0.95));
+    sp.push(tile(532.0, 92.0, 70.0, 70.0, 35.0));
+    sp.push(glyph(567.0, 127.0, 26.0, "sun", 0.95));
     // a slider card
-    sp.push(tile(26.0, 112.0, 348.0, 66.0, dark_tile));
-    let tr = rc(70.0, 150.0, 270.0, 5.0);
+    sp.push(tile(24.0, 104.0, 296.0, 70.0, 24.0));
+    let tr = rc(68.0, 144.0, 226.0, 5.0);
     sp.push(Panel::solid(tr[0] + tr[2] / 2.0, tr[1] + tr[3] / 2.0, tr[2], tr[3], tr[3] / 2.0, [1.0; 3], [1.0; 3]).alpha(0.28));
-    sp.push(Panel::solid(tr[0] + tr[2] * 0.3, tr[1] + tr[3] / 2.0, tr[2] * 0.6, tr[3], tr[3] / 2.0, [1.0; 3], [1.0; 3]).alpha(0.95));
-    sp.push(Panel::glyph(rc(48.0, 152.0, 0.0, 0.0)[0], rc(48.0, 152.0, 0.0, 0.0)[1], 15.0 * s, "sun", [1.0; 3], 0.9));
+    sp.push(Panel::solid(tr[0] + tr[2] * 0.3, tr[1] + tr[3] / 2.0, tr[2] * 0.6, tr[3], tr[3] / 2.0, [1.0; 3], [1.0; 3]).alpha(0.95).auto_ink(dark_tile));
+    sp.push(glyph(48.0, 146.5, 15.0, "sun", 0.9));
     if big {
-        sl.push(Label::new("Display", ox + 52.0 * s, oy + 132.0 * s, 12.5 * s, true, [1.0; 3], 1.0, Align::Left));
+        sl.push(word("Display", 48.0, 128.0, 12.5, true, 1.0));
+    }
+    // a menu, tinted as the shell tints its menus and cards
+    let (tint, ink) = if dark { ([0.09, 0.09, 0.09, 0.84], [0.96, 0.97, 1.0]) } else { ([0.97, 0.98, 1.0, 0.82], [0.10, 0.12, 0.18]) };
+    let m = rc(346.0, 18.0, 150.0, 156.0);
+    let mut menu = g.panel(m[0] + m[2] / 2.0, m[1] + m[3] / 2.0, m[2], m[3], 14.0 * s).tinted(tint);
+    menu.fx[0] = menu.fx[0].max(26.0);
+    sp.push(menu);
+    let hl = rc(352.0, 58.0, 138.0, 28.0);
+    sp.push(Panel::solid(hl[0] + hl[2] / 2.0, hl[1] + hl[3] / 2.0, hl[2], hl[3], 8.0 * s, ui.accent, ui.accent).flat());
+    for (i, (icon, name)) in [("folder", "Open"), ("copy", "Copy"), ("pencil", "Rename"), ("trash-2", "Delete")].into_iter().enumerate() {
+        let y = 42.0 + i as f32 * 30.0;
+        let c = if i == 1 { [1.0; 3] } else { ink };
+        sp.push(Panel::glyph(ox + 368.0 * s, oy + y * s, 14.0 * s, icon, c, 0.9));
+        if big {
+            sl.push(Label::new(name, ox + 384.0 * s, oy + (y + 4.5) * s, 12.5 * s, false, c, 0.95, Align::Left));
+        }
+    }
+    // a tooltip, as the panels show them
+    let t = rc(512.0, 38.0, 112.0, 28.0);
+    let mut tip = g.panel(t[0] + t[2] / 2.0, t[1] + t[3] / 2.0, t[2], t[3], t[3] / 2.0).tinted([0.07, 0.10, 0.18, 0.66]).shadow(0.18, 14.0, 5.0);
+    tip.fx[0] = tip.fx[0].max(18.0);
+    sp.push(tip);
+    if big {
+        sl.push(Label::new("Brightness", t[0] + t[2] / 2.0, t[1] + t[3] / 2.0 + 4.5 * s, 12.5 * s, false, [1.0; 3], 0.95, Align::Center));
     }
 }
 
-fn glass_editor(ui: &mut Ui, g: &mut theme::GlassStyle, x: f32, y: f32, cw: f32) {
+/// The controls of one glass style; `global`: it is the shell's own (windows and menus). Returns where the controls end
+/// when that is not fixed by the mode.
+fn glass_editor(ui: &mut Ui, g: &mut theme::GlassStyle, x: f32, y: f32, cw: f32, global: bool) -> Option<f32> {
     let mut f = Form::new(x, y + 86.0, cw, 54.0);
     let mut mode = g.mode;
     if f.pick(ui, "Mode", &mut mode, &[(GlassMode::Flat, "Flat"), (GlassMode::Glass, "Glass"), (GlassMode::Liquid, "Liquid"), (GlassMode::Clay, "Clay"), (GlassMode::Paper, "Paper"), (GlassMode::Wood, "Wood"), (GlassMode::Custom, "Custom")]) {
@@ -1087,14 +1181,7 @@ fn glass_editor(ui: &mut Ui, g: &mut theme::GlassStyle, x: f32, y: f32, cw: f32)
             }
             ui.text(x, y + 190.0, "0 is flat, 1 is the full Jelly Glass look.", 12.5, false, ui.ink, 0.6, Align::Left);
         }
-        GlassMode::Liquid => {
-            f.slider(ui, "Frost", &mut g.blur, 0.0, 20.0, "");
-            f.slider(ui, "Edge light", &mut g.rim, 0.0, 2.0, "");
-            f.slider(ui, "Lens width", &mut g.bezel, 6.0, 48.0, " px");
-            f.slider(ui, "Bending", &mut g.refraction, 0.0, 60.0, "");
-            f.slider(ui, "Tint strength", &mut g.tint[3], 0.0, 0.5, "");
-            ui.text(x, y + 410.0, "Clear glass lit from above: a thin bright rim and a lens only at the edge.", 12.5, false, ui.ink, 0.6, Align::Left);
-        }
+        GlassMode::Liquid => return Some(glass_liquid(ui, g, x, y + 140.0, cw, global)),
         GlassMode::Clay => {
             f.slider(ui, "Puffiness", &mut g.bezel, 6.0, 60.0, " px");
             f.slider(ui, "Texture", &mut g.dispersion, 0.0, 1.0, "");
@@ -1115,6 +1202,76 @@ fn glass_editor(ui: &mut Ui, g: &mut theme::GlassStyle, x: f32, y: f32, cw: f32)
         }
         GlassMode::Custom => glass_custom(ui, g, x, y + 118.0, cw),
     }
+    None
+}
+
+fn glass_liquid(ui: &mut Ui, g: &mut theme::GlassStyle, x: f32, y: f32, cw: f32, global: bool) -> f32 {
+    use chebrium::style::Tone;
+    let mut f = Form::new(x, y, cw, 29.0);
+    let section = |ui: &mut Ui, f: &mut Form, name: &str| {
+        f.skip(8.0);
+        ui.section(x, f.y, name);
+        f.skip(26.0);
+    };
+    ui.section(x, f.y, "LENS");
+    f.skip(26.0);
+    f.slider(ui, "Frost", &mut g.blur, 0.0, 40.0, "");
+    f.slider(ui, "Lens width", &mut g.bezel, 6.0, 90.0, " px");
+    f.slider(ui, "Bending", &mut g.refraction, 0.0, 120.0, "");
+    f.slider(ui, "Colour split", &mut g.dispersion, 0.0, 0.3, "");
+    if global {
+        f.slider(ui, "Edge curve", &mut g.drop.curve, 1.0, 8.0, "");
+        f.slider(ui, "Clear rim", &mut g.drop.clear_rim, 0.0, 1.0, "");
+        f.slider(ui, "Reflection", &mut g.drop.reflection, 0.0, 3.0, "");
+    }
+    section(ui, &mut f, "COLOUR");
+    f.slider(ui, "Tint strength", &mut g.tint[3], 0.0, 0.9, "");
+    ui.tinted(Tone::Danger, |ui| f.slider(ui, "Tint red", &mut g.tint[0], 0.0, 1.0, ""));
+    ui.tinted(Tone::Success, |ui| f.slider(ui, "Tint green", &mut g.tint[1], 0.0, 1.0, ""));
+    ui.tinted(Tone::Primary, |ui| f.slider(ui, "Tint blue", &mut g.tint[2], 0.0, 1.0, ""));
+    f.slider(ui, "Saturation", &mut g.saturation, 0.2, 2.5, "");
+    if global {
+        f.slider(ui, "Brightness", &mut g.drop.brightness, -0.15, 0.15, "");
+        f.slider(ui, "Adaptive shade", &mut g.adapt, 0.0, 1.0, "");
+    }
+    section(ui, &mut f, "LIGHT");
+    f.slider(ui, "Edge light", &mut g.rim, 0.0, 3.0, "");
+    if global {
+        f.slider(ui, "Light angle", &mut g.drop.light_angle, -180.0, 180.0, "°");
+        f.slider(ui, "Bottom light", &mut g.drop.bottom_light, 0.0, 1.5, "");
+        f.slider(ui, "Line inset", &mut g.drop.line_inset, 0.0, 12.0, " px");
+        f.slider(ui, "Inner glow", &mut g.drop.glow, 0.0, 4.0, "");
+    }
+    section(ui, &mut f, "DARK EDGE");
+    if global {
+        f.toggle(ui, "Dark outline", &mut g.drop.outline);
+    }
+    // (one outline switch for all glass: a panel's own editor goes by the shell's)
+    if !global || g.drop.outline {
+        f.slider(ui, "Outline strength", &mut g.contour, 0.0, 8.0, "");
+        if global {
+            f.slider(ui, "Outline width", &mut g.drop.contour_width, 0.3, 6.0, " px");
+        }
+    }
+    f.slider(ui, "Edge shade", &mut g.shade, 0.0, 0.8, "");
+    if global {
+        f.slider(ui, "Shade width", &mut g.drop.shade_width, 2.0, 60.0, " px");
+    }
+    f.slider(ui, "Sides only", &mut g.sides, 0.0, 8.0, "");
+    section(ui, &mut f, "SHADOW");
+    f.slider(ui, "Shadow opacity", &mut g.shadow[0], 0.0, 0.8, "");
+    f.slider(ui, "Shadow size", &mut g.shadow[1], 0.0, 60.0, " px");
+    f.slider(ui, "Shadow drop", &mut g.shadow[2], 0.0, 30.0, " px");
+    f.skip(10.0);
+    if ui.button([x, f.y, 170.0, 30.0], "Reset liquid glass", false) {
+        let dark = g.tint[0] < 0.5;
+        *g = theme::GlassStyle { mode: GlassMode::Liquid, amount: g.amount, custom: g.custom.take(), ..theme::GlassStyle::liquid(dark) };
+        ui.changed = true;
+    }
+    f.skip(44.0);
+    let note = if global { "Glass like a drop of water: a lens at the edge, a dark rim on the sides, a bright line on top." } else { "The finer settings are shared by all glass: set them under Windows & menus." };
+    ui.text(x, f.y + 6.0, note, 12.5, false, ui.ink, 0.6, Align::Left);
+    f.y + 30.0
 }
 
 fn glass_custom(ui: &mut Ui, g: &mut theme::GlassStyle, x: f32, y: f32, cw: f32) {
@@ -1744,6 +1901,7 @@ fn page_keywords(page: Page) -> &'static str {
         Page::Windows => "title bar buttons frame border corner radius squircle smoothing continuous shadow opacity traffic lights decoration custom",
         Page::Animations => "motion speed jelly genie minimize open close effects sounds volume transition parallax wallpaper pointer mouse start intro",
         Page::Keys => "keyboard shortcut keys layout run program",
+        Page::Phone => "phone android memrium link notifications calls messages sms pair twin",
         Page::Mouse => "mouse pointer speed acceleration adaptive flat scroll natural left-handed",
         Page::Touchpad => "touchpad trackpad tap click scroll natural fingers test gestures three finger swipe",
         Page::Cursor => "cursor theme size look colour outline shadow shape arrow hand text edges loading busy starting program launch icon bounce hide typing smooth morph animate shake find custom build sliders navigator",

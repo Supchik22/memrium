@@ -194,9 +194,11 @@ pub(super) fn page_power(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw:
     }
     // the battery
     if let Some((pct, charging)) = ctx.sys.battery {
-        let top = card(ui, x, cy, cw, "BATTERY", 104.0);
+        let choice = ctx.sys.charge_types.len() > 1;
+        let height = if choice { 182.0 } else { 104.0 };
+        let top = card(ui, x, cy, cw, "BATTERY", height);
         let (px, bw) = (x + 20.0, cw - 40.0);
-        ui.text(px, top + 34.0, if pct >= 100 { "Fully charged" } else if charging { "Charging" } else { "On battery" }, 13.0, false, ui.ink, 0.8, Align::Left);
+        ui.text(px, top + 34.0, if ctx.sys.usb_c { "On USB-C power (limited)" } else if pct >= 100 { "Fully charged" } else if charging { "Charging" } else { "On battery" }, 13.0, false, ui.ink, 0.8, Align::Left);
         ui.text_raw(x + cw - 20.0, top + 34.0, &format!("{pct}%"), 13.0, true, ui.ink, 0.95, Align::Right);
         let colour = if pct < 15 && !charging { ui.tone(chebrium::style::Tone::Danger) } else if pct < 30 && !charging { ui.tone(chebrium::style::Tone::Warning) } else if ui.controls.multi { ui.tone(chebrium::style::Tone::Success) } else { ui.accent };
         ui.fill([px, top + 46.0, bw, 8.0], 4.0, ui.ink, 0.14);
@@ -204,7 +206,20 @@ pub(super) fn page_power(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw:
         if let Some(h) = ctx.sys.health {
             ui.text_raw(px, top + 82.0, &format!("{}: {h}%", crate::i18n::tr("Battery health")), 12.0, false, ui.ink, 0.6, Align::Left);
         }
-        cy = top + 104.0 + 26.0;
+        if choice {
+            let order = crate::sysctl::charge_order(&ctx.sys.charge_types);
+            let names: Vec<&str> = order.iter().map(|k| crate::sysctl::charge_label(k)).collect();
+            let cur = ctx.sys.charge.clone().unwrap_or_default();
+            let mut sel = order.iter().position(|k| *k == cur).unwrap_or(0);
+            let f = Form::new(x + 16.0, top + 118.0, cw - 32.0, 46.0);
+            ui.row(f.x, f.y, "Charging");
+            let w = (f.cw - 150.0).min(130.0 * names.len() as f32);
+            if ui.segmented([f.x + f.cw - w, f.y - 15.0, w, 30.0], &names, &mut sel) {
+                actions.push(SettingsAction::Sys(Cmd::SetCharge(order[sel].clone())));
+            }
+            ui.text(x + 16.0, top + 156.0, crate::sysctl::charge_note(&cur), 11.5, false, ui.ink, 0.55, Align::Left);
+        }
+        cy = top + height + 26.0;
     }
     // maximum efficiency: square windows, nothing see-through, no blur, shadows or animations (the theme itself is kept)
     {
@@ -220,8 +235,11 @@ pub(super) fn page_power(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw:
     }
     // the graphics cards of a hybrid laptop, and which one programs start on
     let gpus = crate::gpu::detect();
-    if crate::gpu::hybrid(&gpus) {
-        let top = card(ui, x, cy, cw, "GRAPHICS", 62.0 + 46.0 + 46.0 + 30.0 + gpus.len() as f32 * 22.0);
+    if crate::gpu::hybrid(&gpus) || crate::gpu::has_nvidia() {
+        let off = crate::gpu::dedicated_off();
+        let err = crate::gpu::switch_error();
+        let height = 62.0 + 46.0 + 46.0 + 30.0 + 62.0 + if err.is_some() { 18.0 } else { 0.0 } + gpus.len() as f32 * 22.0;
+        let top = card(ui, x, cy, cw, "GRAPHICS", height);
         let mut ty = top + 30.0;
         for g in &gpus {
             let state = match g.power.as_deref() {
@@ -250,10 +268,29 @@ pub(super) fn page_power(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw:
             crate::gpu::save_shell_dedicated(shell == 1);
         }
         ui.text(x + 16.0, f.y + 90.0, "Takes effect at the next login. Dedicated can be faster, and keeps the card awake.", 11.5, false, ui.ink, 0.55, Align::Left);
-        cy = top + 62.0 + 46.0 + 46.0 + 30.0 + gpus.len() as f32 * 22.0 + 26.0;
+        // the card itself: off, it is unloaded and removed from the bus and draws nothing; on, it wakes when a program asks for it
+        let mut on = !off;
+        let mut g = Form::new(x + 16.0, f.y + 124.0, cw - 32.0, 42.0);
+        if crate::gpu::switching() {
+            ui.row(g.x, g.y, "Dedicated card");
+            ui.text_raw(g.x + g.cw, g.y, "working...", 12.0, false, ui.ink, 0.6, Align::Right);
+        } else {
+            g.toggle(ui, "Dedicated card", &mut on);
+            if on == off {
+                crate::gpu::switch_dedicated(on, |_| {});
+            }
+        }
+        g.y = f.y + 124.0;
+        let note = match &err {
+            Some(e) => format!("Not switched: {e}."),
+            None if off => "Switched off: the card is removed from the system and uses no power. Switch it on to play or render on it.".to_string(),
+            None => "Switch it off to save the most battery. It cannot be switched off while a program is using it.".to_string(),
+        };
+        ui.text(x + 16.0, g.y + 30.0, &note, 11.5, false, ui.ink, 0.55, Align::Left);
+        cy = top + height + 26.0;
     }
     // when the computer is not used
-    let top = card(ui, x, cy, cw, "WHEN THE COMPUTER IS NOT USED", 196.0);
+    let top = card(ui, x, cy, cw, "WHEN THE COMPUTER IS NOT USED", 238.0);
     let mut f = Form::new(x + 16.0, top + 34.0, cw - 32.0, 42.0);
     let cfg = &mut *ctx.cfg;
     for (label, v) in [("Lock screen after", &mut cfg.power.lock_min), ("Screen off after", &mut cfg.power.screen_off_min), ("Suspend after", &mut cfg.power.suspend_min)] {
@@ -261,6 +298,7 @@ pub(super) fn page_power(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw:
         f.slider(ui, label, &mut m, 0.0, 60.0, " min");
         *v = m;
     }
+    f.toggle(ui, "Lock the screen before sleeping", &mut cfg.power.lock_on_sleep);
     f.note(ui, "0 means never. Anything that keeps the screen awake (a video) postpones all three.", true);
 }
 
