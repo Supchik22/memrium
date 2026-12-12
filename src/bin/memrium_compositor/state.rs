@@ -2,6 +2,7 @@
 //! smithay handles the protocol; pixels go to our wgpu renderer.
 
 use crate::role::Role;
+use memrium_de::tiling::Dir;
 use memrium_de::apps::{self, AppEntry, IconIndex, IconSlot};
 use memrium_de::decor::{self, Btn};
 use memrium_de::files::{self, FilesEvent, Key, KeyMods};
@@ -195,6 +196,15 @@ impl SurfNode {
     }
 }
 
+/// How a window with a `restore` came to its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placed {
+    /// by hand: -1 the left half, 1 the right half, 2 / 3 the top left / right corner, 4 / 5 the bottom ones (0 = maximized)
+    Snapped(i8),
+    /// by automatic tiling
+    Tiled { titled: bool },
+}
+
 pub struct Win {
     pub id: u64,
     pub role: Role,
@@ -228,8 +238,8 @@ pub struct Win {
     pub ws_hidden: bool,
     /// frame rect (x, y, w, h) to return to after un-maximizing
     pub restore: Option<[f32; 4]>,
-    /// set with `restore` when the window was snapped: -1 the left half, 1 the right half, 2 / 3 the top left / right corner, 4 / 5 the bottom ones (0 = maximized)
-    pub tile: i8,
+    /// how it came to be placed, meaningful with `restore`
+    pub tile: Placed,
     /// fullscreen: no decoration, no bars; holds (the frame, and the maximize `restore`) to go back to
     pub fs: Option<([f32; 4], Option<[f32; 4]>)>,
     /// jelly while the window moves: how far its far parts lag (x, y), and the position last frame
@@ -251,7 +261,11 @@ impl Win {
     pub fn chrome_theme<'a>(&self, theme: &'a Theme) -> std::borrow::Cow<'a, Theme> {
         let dark = self.content_dark.filter(|d| theme.window.adapt && *d != theme.dark);
         // a maximized window with its title bar left out has a frame without one
-        let bare = theme.window.hide_title_max && self.restore.is_some() && self.deco == Deco::Server;
+        let wants = match self.tile {
+            Placed::Tiled { titled } => !titled,
+            _ => theme.window.hide_title_max,
+        };
+        let bare = wants && self.restore.is_some() && self.deco == Deco::Server;
         if dark.is_none() && !bare {
             return std::borrow::Cow::Borrowed(theme);
         }
@@ -331,7 +345,7 @@ impl Popup {
 }
 
 /// Number of virtual desktops.
-pub const WORKSPACES: usize = 4;
+pub use memrium_de::tiling::WORKSPACES;
 
 /// How far a window of desktop `ws` is from the screen while the row of desktops is at `pos` (`width` apart).
 fn desk_dx(ws: usize, pos: f32, width: f32) -> f32 {
@@ -532,6 +546,8 @@ pub struct ShotSel {
 }
 
 pub struct State {
+    /// automatic tiling (`tiles.rs`)
+    pub tiles: crate::tiles::Tiles,
     pub dh: DisplayHandle,
     pub renderer: Renderer,
 
@@ -595,6 +611,8 @@ pub struct State {
     pub bars: Vec<Bar>,
     /// the panel being edited (widgets draggable / removable)
     pub panel_edit: Option<usize>,
+    /// where the Architect mode menu was opened, so it can come back after a choice
+    pub arch_at: [f32; 2],
     pub panel_drag: Option<crate::panels::PanelDrag>,
     pub fileicons: crate::fileicons::IconCache,
     pub desktop: memrium_de::desktop::Desktop,
@@ -761,6 +779,8 @@ pub struct State {
     pub tray_expanded: bool,
     /// the menu bar's service for programs, and the program whose menu is open
     pub appmenu: crate::appmenu_service::AppMenuService,
+    /// the state and the changes of the Settings program (`settings_service.rs`)
+    pub settings_service: crate::settings_service::SettingsService,
     /// what was last handed to other programs (see `appstyle.rs`)
     pub appstyle_last: Option<crate::appstyle::AppStyle>,
     /// the events being handled come from the desktop's icons (see `handle_desktop_events`)
@@ -1472,6 +1492,11 @@ impl State {
 
     pub fn toggle_maximize(&mut self, idx: usize) {
         self.wake_window(self.wins[idx].id);
+        // (a drag pulls it loose the usual way)
+        if self.is_tiled(idx) && self.grab.is_none() {
+            self.tile_zoom(idx);
+            return;
+        }
         if self.wins[idx].role.fixed_size() {
             return;
         }
@@ -1489,7 +1514,7 @@ impl State {
         let too_small = |r: &[f32; 4]| r[2] - nx < 240.0 || r[3] - ny < 160.0;
         let w = &mut self.wins[idx];
         if let Some(r) = w.restore.take() {
-            w.tile = 0;
+            w.tile = Placed::Snapped(0);
             let r = if too_small(&r) { comfy } else { r };
             // back to a window with its title bar
             if w.deco == Deco::Server {
@@ -1550,7 +1575,7 @@ impl State {
         if w.restore.is_none() {
             w.restore = Some(f);
         }
-        w.tile = side;
+        w.tile = Placed::Snapped(side);
         if w.deco == Deco::Server {
             w.ins = ins;
         }
@@ -1659,7 +1684,9 @@ impl State {
         if self.wins[i].role.fixed_size() {
             return;
         }
-        let cur = self.wins[i].restore.map(|_| self.wins[i].tile);
+        // (tiles are moved by the tiling's own keys)
+        let Placed::Snapped(now) = self.wins[i].tile else { return };
+        let cur = self.wins[i].restore.map(|_| now);
         let f = Self::frame_rect(&self.wins[i]);
         let centre = [f[0] + f[2] / 2.0, f[1] + f[3] / 2.0];
         match Self::snap_op(cur, key) {
@@ -1684,7 +1711,7 @@ impl State {
             Beside(dir) => {
                 // the same place on the next monitor, mirrored (the half that touched the edge comes in at the other one)
                 if let Some(p) = self.monitor_beside(centre, dir) {
-                    let side = match self.wins[i].tile {
+                    let side = match now {
                         -1 => 1,
                         1 => -1,
                         2 => 3,
@@ -1934,8 +1961,9 @@ impl State {
     }
 
     fn start_resize(&mut self, idx: usize, edges: u8) {
+        let tiled = self.is_tiled(idx);
         let w = &self.wins[idx];
-        if w.restore.is_some() || edges == 0 {
+        if (w.restore.is_some() && !tiled) || edges == 0 {
             return;
         }
         let fr = Self::frame_rect(w);
@@ -1985,6 +2013,11 @@ impl State {
 
     fn apply_resize(&mut self, surf: &WlSurface, edges: u8, start_mouse: [f32; 2], start: [f32; 4]) {
         let Some(i) = self.win_index(surf) else { return };
+        // a tiled window's edge is a border it shares: its neighbours give way
+        if self.is_tiled(i) {
+            self.tile_drag_border(i, edges);
+            return;
+        }
         let (ix, iy) = (self.wins[i].ins[0] + self.wins[i].ins[2], self.wins[i].ins[1] + self.wins[i].ins[3]);
         let (dx, dy) = (self.mouse[0] - start_mouse[0], self.mouse[1] - start_mouse[1]);
         let mut nw = start[2];
@@ -2064,7 +2097,10 @@ impl State {
             Some(Grab::Move { surf, .. }) => {
                 if let Some(i) = self.win_index(&surf) {
                     self.wins[i].scale.target = 1.0;
-                    if let (Some(side), true) = (snap, self.wins[i].restore.is_none()) {
+                    // dropped on a tiled desktop it takes a tile again, trading with the one it was dropped on
+                    if self.config.tiling.on(self.wins[i].ws) {
+                        self.tile_drop(i);
+                    } else if let (Some(side), true) = (snap, self.wins[i].restore.is_none()) {
                         if side == 0 { self.toggle_maximize(i) } else { self.tile_window(i, side) }
                         if let (Some(f), true) = (start, self.wins[i].restore.is_some()) {
                             self.wins[i].restore = Some(f);
@@ -2085,7 +2121,7 @@ impl State {
     // ------------------------------------------------------------ hit testing
 
     fn edges_at(&self, w: &Win, p: [f32; 2]) -> u8 {
-        if w.restore.is_some() {
+        if w.restore.is_some() && !matches!(w.tile, Placed::Tiled { .. }) {
             return 0;
         }
         Self::edges_of(Self::frame_rect(w), p)
@@ -2339,6 +2375,8 @@ impl State {
             let near_bottom = y >= area[1] + area[3] - 56.0;
             let side = if left && near_top { Some(2) } else if right && near_top { Some(3) } else if left && near_bottom { Some(4) } else if right && near_bottom { Some(5) }
                 else if top { Some(0) } else if left { Some(-1) } else if right { Some(1) } else if bottom && false { None } else { None };
+            // (no snapping where windows are tiled)
+            let can_snap = can_snap && !self.config.tiling.on(self.workspace);
             self.snap_on = can_snap && side.is_some();
             if let (true, Some(s)) = (can_snap, side) {
                 self.snap_side = s;
@@ -3039,10 +3077,37 @@ impl State {
             "gestures" => self.toggle_gestures(),
             "live-text" => self.begin_live_text(),
             "dictate" => self.toggle_dictation(),
+            "quick-note" => fsops::spawn_own("memrium_notes", &["--quick".to_string()], &self.socket),
             "settings" => self.toggle_settings(),
             "wallpaper" => self.bar_action("wallpaper"),
             "files" => self.open_files(None),
             "terminal" => self.bar_command(B_TERMINAL),
+            "terminal-2" => self.bar_command(B_TERMINAL),
+            "tiling" => self.toggle_tiling(),
+            "tile-zoom" => {
+                if let Some(i) = top {
+                    if self.is_tiled(i) { self.tile_zoom(i) } else { self.toggle_maximize(i) }
+                }
+            }
+            "tile-float" => self.tile_toggle_float(),
+            "tile-move-left" => self.tile_move(Dir::Left),
+            "tile-move-right" => self.tile_move(Dir::Right),
+            "tile-move-up" => self.tile_move(Dir::Up),
+            "tile-move-down" => self.tile_move(Dir::Down),
+            "tile-size-left" => self.tile_size(Dir::Left),
+            "tile-size-right" => self.tile_size(Dir::Right),
+            "tile-size-up" => self.tile_size(Dir::Up),
+            "tile-size-down" => self.tile_size(Dir::Down),
+            "desk-1" | "desk-2" | "desk-3" | "desk-4" => self.switch_workspace(action.as_bytes()[5].saturating_sub(b'1') as usize),
+            "move-desk-1" | "move-desk-2" | "move-desk-3" | "move-desk-4" => {
+                let to = action.as_bytes()[10].saturating_sub(b'1') as i32;
+                if let Some(i) = self.wins.iter().rposition(|w| !w.minimized && !w.or && w.mapped) {
+                    let by = to - self.wins[i].ws as i32;
+                    if by != 0 {
+                        self.move_window_workspace(by);
+                    }
+                }
+            }
             "close-window" | "close-window-2" => {
                 if let Some(i) = top {
                     self.close_window(i);
@@ -3053,6 +3118,10 @@ impl State {
                     self.minimize(i);
                 }
             }
+            "maximize" if self.config.tiling.on(self.workspace) => self.tile_focus(Dir::Up),
+            "snap-left" if self.config.tiling.on(self.workspace) => self.tile_focus(Dir::Left),
+            "snap-right" if self.config.tiling.on(self.workspace) => self.tile_focus(Dir::Right),
+            "snap-down" if self.config.tiling.on(self.workspace) => self.tile_focus(Dir::Down),
             "maximize" => self.snap_step(SnapKey::Up),
             "snap-left" => self.snap_step(SnapKey::Left),
             "snap-right" => self.snap_step(SnapKey::Right),
@@ -3390,6 +3459,16 @@ impl State {
         if self.icons_rebuilt.swap(false, std::sync::atomic::Ordering::AcqRel) {
             // every icon is looked up again, in the new theme
             self.renderer.clear_app_icons();
+            // the wallpaper thumbnails sat in the same atlas: their cells now belong to other icons (the Wallpaper page showed
+            // app icons instead of pictures), so they are made again
+            if self.walls_loaded {
+                for w in &mut self.walls {
+                    if w.spec.kind != WallKind::Live {
+                        w.cell = None;
+                    }
+                }
+                self.start_wall_thumbs();
+            }
             memrium_de::theme::reset_live_icons();
             self.icon_failed.clear();
             crate::icon_loader::forget_own_packs();
@@ -4357,8 +4436,8 @@ impl State {
             return;
         }
         self.bar_mon.set(self.main_mon);
-        let cfgs = self.theme.bars.clone();
-        if self.bars.len() != cfgs.len() {
+        let cfgs = if self.config.tiling.status_bar() { vec![self.theme.tiling_bar.clone()] } else { self.theme.bars.clone() };
+        if self.bars.len() != cfgs.len() || self.bars.iter().zip(&cfgs).any(|(b, c)| b.cfg.name != c.name) {
             self.bars = cfgs.iter().enumerate().map(|(i, c)| Bar::new(i, c)).collect();
         } else {
             for (b, c) in self.bars.iter_mut().zip(&cfgs) {
@@ -4713,6 +4792,7 @@ impl State {
                     fsops::open_external(&path, &self.socket);
                 }
             }
+            Target::Note(path) => fsops::spawn_own("memrium_notes", &["--open".to_string(), path.to_string_lossy().into_owned()], &self.socket),
             Target::Action(a) => self.bar_action(a),
             Target::Web(q) => fsops::open_external(std::path::Path::new(&figlet::search_url(&q)), &self.socket),
             Target::Run(cmd) => {
@@ -5046,13 +5126,19 @@ impl State {
         // videos first (they are few and chosen on purpose), then pictures
         let mut found = memrium_de::video::scan();
         found.extend(wallpapers::scan());
-        let (tx, rx) = channel();
         for (name, path) in found.iter() {
             let kind = if memrium_de::video::is_video(path) { WallKind::Video } else { WallKind::Image };
             self.walls.push(WallItem { name: name.clone(), spec: WallpaperSpec { kind, path: path.to_string_lossy().to_string() }, cell: None, colors: None });
             self.wall_paths.push(path.clone());
         }
-        let base = self.walls.len() - found.len();
+        self.start_wall_thumbs();
+    }
+
+    /// Make the thumbnails of the picture wallpapers on a thread; they arrive in `thumb_rx` and take a cell each in the
+    /// app-icon atlas (so they must be asked for again when the atlas is cleared: `clear_app_icons`).
+    fn start_wall_thumbs(&mut self) {
+        let (tx, rx) = channel();
+        let base = self.walls.len() - self.wall_paths.len();
         let paths = self.wall_paths.clone();
         std::thread::spawn(move || {
             for (i, p) in paths.iter().enumerate() {
@@ -5088,7 +5174,7 @@ impl State {
             memrium_de::theme::GlassMode::Liquid => {
                 let a = self.theme.glass.tint[3];
                 let t = memrium_de::theme::GlassStyle::liquid_tint(self.theme.dark);
-                let base = memrium_de::theme::GlassStyle::liquid_tint(false)[3];
+                let base = 0.12_f32;
                 self.theme.glass.tint = [t[0], t[1], t[2], if self.theme.dark { t[3] * a / base } else { a }.clamp(0.0, 0.9)];
             }
             _ => {}
@@ -5303,6 +5389,14 @@ impl State {
 
     fn process_settings(&mut self) {
         self.tick_wallpaper();
+        // the accent that follows the wallpaper
+        if let (true, Some(w), None) = (self.base_theme.ui.accent_from_wall, self.wall_accent, &self.pending_theme) {
+            if self.base_theme.accent != w {
+                let mut theme = self.base_theme.clone();
+                theme.accent = w;
+                self.pending_theme = Some(theme);
+            }
+        }
         if let Some(rx) = &self.thumb_rx {
             while let Ok((i, img)) = rx.try_recv() {
                 let key = format!("wall:{}", self.wall_paths.get(i.saturating_sub(self.walls.len() - self.wall_paths.len())).map(|p| p.to_string_lossy().to_string()).unwrap_or_default());
@@ -5338,6 +5432,16 @@ impl State {
                 self.invalidate();
             }
         }
+        // what the Settings program sent over D-Bus is treated as the built-in window's changes are
+        let (remote_theme, remote_config, remote_actions) = self.settings_service.take();
+        if let Some(cfg) = remote_config {
+            self.merge_settings_config(cfg);
+        }
+        if let Some(theme) = remote_theme.filter(|t| *t != self.base_theme) {
+            self.pending_theme = Some(theme);
+        }
+        self.pending_actions.extend(remote_actions.iter().filter_map(|(name, arg)| crate::settings_service::action_of(name, arg)));
+        self.settings_service.publish(&self.base_theme, &self.config, &self.config.theme, &self.presets, &self.config.language);
         if let Some(theme) = self.pending_theme.take() {
             self.apply_theme(theme);
         }
@@ -5353,8 +5457,18 @@ impl State {
                 SettingsAction::Preset(id) => {
                     // a clean template switch, but keep the user's wallpaper
                     let wallpaper = self.theme.wallpaper.clone();
+                    let tiled = self.theme.tiling;
                     self.config.select(&id);
                     let mut t = self.config.resolve();
+                    // the tiling template tiles every desktop; leaving it ends that (other templates leave Super+T alone)
+                    if t.tiling {
+                        self.config.tiling.desks = (0..crate::state::WORKSPACES).collect();
+                        self.config.tiling.bar = true;
+                        self.config.save();
+                    } else if tiled {
+                        self.config.tiling.desks.clear();
+                        self.config.save();
+                    }
                     t.wallpaper = if t.wallpaper.path.is_empty() { wallpaper } else { t.wallpaper };
                     // a template brings its own file manager look (Aero: Explorer); the program reads it from files.toml
                     if let Some(name) = t.files.clone() {
@@ -5408,6 +5522,38 @@ impl State {
                 self.config.save();
                 self.cfg_dirty = None;
             }
+        }
+    }
+
+    /// A changed copy of the config from the Settings pages (the built-in window or the program): keep what changed.
+    pub fn merge_settings_config(&mut self, mut cfg: memrium_de::theme::Config) {
+        let tidy = |k: &mut memrium_de::keys::KeyBinds| k.commands.retain(|c| !(c.keys.trim().is_empty() && c.run.trim().is_empty()));
+        tidy(&mut cfg.keys);
+        let mut had = self.config.keys.clone();
+        tidy(&mut had);
+        if cfg.screenshots != self.config.screenshots || cfg.power != self.config.power || cfg.keys != had || cfg.weather_city != self.config.weather_city || cfg.display != self.config.display || cfg.input != self.config.input || cfg.notifications != self.config.notifications || cfg.desktop != self.config.desktop || cfg.osd != self.config.osd || cfg.privacy != self.config.privacy || cfg.tiling != self.config.tiling {
+            self.desktop.prefs = cfg.desktop.clone();
+            self.config.desktop = cfg.desktop;
+            self.config.screenshots = cfg.screenshots;
+            self.config.power = cfg.power;
+            self.config.tiling = cfg.tiling;
+            memrium_de::keys::set_style(&cfg.keys.style);
+            self.config.keys = cfg.keys;
+            self.config.weather_city = cfg.weather_city;
+            self.config.notifications = cfg.notifications;
+            // (the Indicator page: without this its changes were thrown away the next frame)
+            self.config.osd = cfg.osd;
+            // (Privacy: camera, reactions, search by meaning; likewise thrown away before)
+            self.config.privacy = cfg.privacy;
+            self.config.display = cfg.display;
+            // pointer speed and the like reach the devices on the next turn of the session's loop
+            self.input_dirty = cfg.input != self.config.input;
+            let keymap_was = memrium_de::input::xkb_settings(&self.config.input);
+            self.config.input = cfg.input;
+            if memrium_de::input::xkb_settings(&self.config.input) != keymap_was {
+                self.apply_keymap();
+            }
+            self.cfg_dirty = Some(Instant::now());
         }
     }
 
@@ -5574,33 +5720,7 @@ impl State {
                     }
                 }
                 // the pages edit a copy of the config; keep what changed
-                let tidy = |k: &mut memrium_de::keys::KeyBinds| k.commands.retain(|c| !(c.keys.trim().is_empty() && c.run.trim().is_empty()));
-                tidy(&mut cfg.keys);
-                let mut had = self.config.keys.clone();
-                tidy(&mut had);
-                if cfg.screenshots != self.config.screenshots || cfg.power != self.config.power || cfg.keys != had || cfg.weather_city != self.config.weather_city || cfg.display != self.config.display || cfg.input != self.config.input || cfg.notifications != self.config.notifications || cfg.desktop != self.config.desktop || cfg.osd != self.config.osd || cfg.privacy != self.config.privacy {
-                    self.desktop.prefs = cfg.desktop.clone();
-                    self.config.desktop = cfg.desktop;
-                    self.config.screenshots = cfg.screenshots;
-                    self.config.power = cfg.power;
-                    memrium_de::keys::set_style(&cfg.keys.style);
-                    self.config.keys = cfg.keys;
-                    self.config.weather_city = cfg.weather_city;
-                    self.config.notifications = cfg.notifications;
-                    // (the Indicator page: without this its changes were thrown away the next frame)
-                    self.config.osd = cfg.osd;
-                    // (Privacy: camera, reactions, search by meaning; likewise thrown away before)
-                    self.config.privacy = cfg.privacy;
-                    self.config.display = cfg.display;
-                    // pointer speed and the like reach the devices on the next turn of the session's loop
-                    self.input_dirty = cfg.input != self.config.input;
-                    let keymap_was = memrium_de::input::xkb_settings(&self.config.input);
-                    self.config.input = cfg.input;
-                    if memrium_de::input::xkb_settings(&self.config.input) != keymap_was {
-                        self.apply_keymap();
-                    }
-                    self.cfg_dirty = Some(Instant::now());
-                }
+                self.merge_settings_config(cfg);
                 panels.extend(cp);
                 panels.extend(self.renderer.label_panels(&cl));
                 if theme != self.base_theme {
@@ -5806,6 +5926,7 @@ impl State {
         }
         self.ghosts.retain(|g| g.k.x > 0.02);
         self.process_settings();
+        self.tile_sync();
         if self.ws_drag.is_none() {
             an.step("workspace_slide", &mut self.ws_pos, dt);
         }
@@ -6030,7 +6151,11 @@ impl State {
         for i in 0..self.wins.len() {
             if self.wins[i].restore.is_some() && self.wins[i].fs.is_none() && self.wins[i].mapped {
                 let f = Self::frame_rect(&self.wins[i]);
-                let area = self.snap_rect([f[0] + f[2] / 2.0, f[1] + f[3] / 2.0], self.wins[i].tile);
+                let Placed::Snapped(side) = self.wins[i].tile else {
+                    self.tile_forget_place(self.wins[i].id);
+                    continue;
+                };
+                let area = self.snap_rect([f[0] + f[2] / 2.0, f[1] + f[3] / 2.0], side);
                 let w = &mut self.wins[i];
                 let (ix, iy) = (w.ins[0] + w.ins[2], w.ins[1] + w.ins[3]);
                 w.x.target = area[0];
@@ -6537,6 +6662,10 @@ fn build_items<'a>(
             // (the hairline only round a shape we cut the program's picture to)
             vec![decor::client_shadow(theme, f, r, sh, focused, rounded)]
         };
+        if focused && !fs && matches!(w.tile, Placed::Tiled { .. }) && maximized {
+            let round = theme.window.radius.min(18.0);
+            panels.push(Panel::ring([f[0] - 2.0, f[1] - 2.0, f[2] + 4.0, f[3] + 4.0], round + 2.0, 2.0, theme.accent));
+        }
         for p in panels.iter_mut() {
             *p = xf.panel(*p);
         }

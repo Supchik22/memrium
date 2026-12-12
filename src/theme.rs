@@ -210,7 +210,7 @@ pub struct DropGlass {
 
 impl Default for DropGlass {
     fn default() -> Self {
-        DropGlass { curve: 3.0, reflection: 1.0, brightness: 0.015, clear_rim: 0.8, light_angle: -12.41, bottom_light: 0.42, glow: 1.0, line_inset: 2.8, outline: true, contour_width: 1.3, shade_width: 18.0 }
+        DropGlass { curve: 3.0, reflection: 0.6205, brightness: -0.0026, clear_rim: 0.8, light_angle: -12.41, bottom_light: 0.42, glow: 1.0, line_inset: 0.9189, outline: false, contour_width: 1.3, shade_width: 2.0 }
     }
 }
 
@@ -276,12 +276,12 @@ impl GlassStyle {
     /// Liquid glass: clear and neutral, frosted a little, bending the scene only in a thin band at the edge, with a
     /// crisp specular rim from above (the shader's own lighting for this mode) and no gloss or colour split to speak of.
     pub fn liquid(dark: bool) -> GlassStyle {
-        GlassStyle { blur: 8.0, refraction: 38.0, bezel: 24.0, dispersion: 0.16, rim: 0.85, rim_sharp: 1.0, gloss: 0.0, saturation: 1.4, adapt: 0.22, tint: Self::liquid_tint(dark), tint_accent: false, border: [0.0; 4], shadow: [0.16, 26.0, 9.0], ..GlassStyle::default() }
+        GlassStyle { blur: 5.5696, refraction: 62.7309, bezel: 46.4669, dispersion: 0.0309, rim: 0.3238, rim_sharp: 1.0, gloss: 0.0, saturation: 1.0, adapt: 0.0, shade: 0.4781, sides: 6.17, tint: Self::liquid_tint(dark), tint_accent: false, border: [0.0; 4], shadow: [0.16, 26.0, 9.0], ..GlassStyle::default() }
     }
 
     /// A breath of white by day, smoky grey by night.
     pub fn liquid_tint(dark: bool) -> [f32; 4] {
-        if dark { [0.08, 0.08, 0.09, 0.55] } else { [1.0, 1.0, 1.0, 0.12] }
+        if dark { [0.09, 0.09, 0.09, 0.45] } else { [1.0, 1.0, 1.0, 0.0] }
     }
 
     /// Light oak by day, dark walnut by night.
@@ -685,6 +685,8 @@ pub struct UiStyle {
     pub sidebar: SidebarSize,
     /// let the wallpaper colour tint shell windows
     pub wall_tint: bool,
+    /// take the accent from the wallpaper, whenever it changes
+    pub accent_from_wall: bool,
     pub scrollbars: ScrollShow,
     pub scroll_click: ScrollClick,
     /// colour of selections; none = the accent colour
@@ -709,7 +711,7 @@ pub struct UiStyle {
 
 impl Default for UiStyle {
     fn default() -> Self {
-        UiStyle { sidebar: SidebarSize::Medium, wall_tint: true, scrollbars: ScrollShow::Auto, scroll_click: ScrollClick::Page, highlight: None, controls: ControlStyle::default(), follow_gtk: false, style_apps: true, icon_theme: None, clock: ClockPrefs::default(), popup_opacity: 0.0, slide: true, corners: 0.6 }
+        UiStyle { sidebar: SidebarSize::Medium, wall_tint: true, accent_from_wall: false, scrollbars: ScrollShow::Auto, scroll_click: ScrollClick::Page, highlight: None, controls: ControlStyle::default(), follow_gtk: false, style_apps: true, icon_theme: None, clock: ClockPrefs::default(), popup_opacity: 0.0, slide: true, corners: 0.6 }
     }
 }
 
@@ -879,6 +881,12 @@ pub enum ControlSwitch {
     Handle,
     Ring,
     Tick,
+    Drop,
+    Wave,
+    Comb,
+    Beads,
+    Orbit,
+    Ink,
 }
 
 impl ControlSwitch {
@@ -890,6 +898,12 @@ impl ControlSwitch {
             ControlSwitch::Handle => S::Handle,
             ControlSwitch::Ring => S::Ring,
             ControlSwitch::Tick => S::Tick,
+            ControlSwitch::Drop => S::Drop,
+            ControlSwitch::Wave => S::Wave,
+            ControlSwitch::Comb => S::Comb,
+            ControlSwitch::Beads => S::Beads,
+            ControlSwitch::Orbit => S::Orbit,
+            ControlSwitch::Ink => S::Ink,
         }
     }
 }
@@ -945,26 +959,50 @@ pub struct ControlStyle {
 
 impl Default for ControlStyle {
     fn default() -> Self {
-        ControlStyle { look: ControlLook::Keys, depth: 1.0, round: 1.0, accent_pick: false, multi: false, thickness: 0.0, flavour: ControlFlavour::Plain, switch: ControlSwitch::Texture, parts: [0; 5] }
+        ControlStyle { look: ControlLook::Keys, depth: 1.0, round: 1.0, accent_pick: false, multi: false, thickness: 0.0, flavour: ControlFlavour::Plain, switch: ControlSwitch::Drop, parts: [0; 5] }
     }
 }
 
 impl ControlStyle {
+    /// The controls of libadwaita (`chebrium::design::adwaita_controls`).
+    pub fn adwaita() -> ControlStyle {
+        Self::from_design(chebrium::design::adwaita_controls())
+    }
+
     /// The controls of Memrium Design (`chebrium::design`).
     pub fn memrium_design() -> ControlStyle {
-        let d = chebrium::design::controls();
+        Self::from_design(chebrium::design::controls())
+    }
+
+    fn from_design(d: chebrium::style::Controls) -> ControlStyle {
         let switch = match d.switch {
             chebrium::style::SwitchLook::Classic => ControlSwitch::Classic,
             chebrium::style::SwitchLook::Handle => ControlSwitch::Handle,
             chebrium::style::SwitchLook::Ring => ControlSwitch::Ring,
             chebrium::style::SwitchLook::Tick => ControlSwitch::Tick,
             chebrium::style::SwitchLook::Texture => ControlSwitch::Texture,
+            chebrium::style::SwitchLook::Drop => ControlSwitch::Drop,
+            chebrium::style::SwitchLook::Wave => ControlSwitch::Wave,
+            chebrium::style::SwitchLook::Comb => ControlSwitch::Comb,
+            chebrium::style::SwitchLook::Beads => ControlSwitch::Beads,
+            chebrium::style::SwitchLook::Orbit => ControlSwitch::Orbit,
+            chebrium::style::SwitchLook::Ink => ControlSwitch::Ink,
         };
         ControlStyle { look: ControlLook::Flat, depth: d.depth, round: d.round, accent_pick: d.accent_pick, multi: d.multi, thickness: d.thickness, flavour: ControlFlavour::Plain, switch, parts: d.parts }
     }
 
     pub fn to_chebrium(&self) -> chebrium::style::Controls {
-        chebrium::style::Controls { kind: self.look.kind(), depth: self.depth, round: self.round, accent_pick: self.accent_pick, multi: self.multi, thickness: self.thickness, flavour: self.flavour.flavour(), switch: self.switch.look(), parts: self.parts }
+        let own = self.own_controls();
+        // a chosen style file stands over these settings, in the shell as in the programs
+        match chebrium::stylesheet::active() {
+            Some(sheet) => sheet.apply(own),
+            None => own,
+        }
+    }
+
+    /// The controls as the settings here say, with no style file.
+    pub fn own_controls(&self) -> chebrium::style::Controls {
+        chebrium::style::Controls { kind: self.look.kind(), depth: self.depth, round: self.round, accent_pick: self.accent_pick, multi: self.multi, thickness: self.thickness, flavour: self.flavour.flavour(), switch: self.switch.look(), parts: self.parts, sheet: None }
     }
 }
 
@@ -1335,6 +1373,10 @@ pub struct Theme {
     pub wallpaper: WallpaperSpec,
     /// the file manager preset this template brings ("Dolphin", "Icons", "Details", "Minimal")
     pub files: Option<String>,
+    /// the template tiles every desktop
+    pub tiling: bool,
+    /// the status bar shown instead of `bars` while a desktop tiles
+    pub tiling_bar: crate::widget::BarConfig,
     pub animations: AnimStyle,
     pub ui: UiStyle,
     /// follow the time of day: dark in the evening and at night (the `dark` field is then set by the shell)
@@ -1364,6 +1406,8 @@ impl Default for Theme {
             icons: IconStyle::default(),
             wallpaper: WallpaperSpec::default(),
             files: None,
+            tiling: false,
+            tiling_bar: crate::widget::tiling_bar(),
             animations: AnimStyle::default(),
             ui: UiStyle::default(),
             auto_dark: false,
@@ -1562,13 +1606,14 @@ impl Theme {
 
 // ------------------------------------------------------------------ presets and config
 
-pub const PRESETS: [(&str, &str); 6] = [
+pub const PRESETS: [(&str, &str); 7] = [
     ("macos", include_str!("../themes/macos.toml")),
     ("unity", include_str!("../themes/unity.toml")),
     ("gnome", include_str!("../themes/gnome.toml")),
     ("windows11", include_str!("../themes/windows11.toml")),
     ("windows7", include_str!("../themes/windows7.toml")),
     ("plasma", include_str!("../themes/plasma.toml")),
+    ("tiling", include_str!("../themes/tiling.toml")),
 ];
 
 fn parse_theme(text: &str) -> Result<Theme, toml::de::Error> {
@@ -1606,6 +1651,9 @@ pub fn appearance_text(theme: &Theme, language: &str) -> String {
         theme.dark, theme.accent[0], theme.accent[1], theme.accent[2], theme.window.radius, theme.window.titlebar, theme.window.client_opacity, language, g.tint[0], g.tint[1], g.tint[2], g.tint[3], g.border[0], g.border[1], g.border[2], g.border[3], g.blur, g.refraction, g.bezel, g.dispersion, g.rim, g.rim_sharp, g.saturation, theme.ui.controls.look.kind().name(), theme.ui.controls.depth, theme.ui.controls.round, theme.ui.controls.accent_pick, theme.ui.controls.multi, theme.ui.controls.thickness, theme.ui.controls.flavour.flavour().name(), theme.ui.controls.switch.look().name(), theme.bars.iter().any(|b| b.left.iter().chain(&b.center).chain(&b.right).any(|w| w.kind == "app-menu")), theme.ui.popup_opacity, theme.ui.slide, theme.ui.corners, format!("{}{}", parts_text(&theme.ui.controls), crate::decor::chrome_text(theme))
     );
     text.push_str(&drop);
+    if let Some(sheet) = chebrium::stylesheet::for_desktop(&theme.ui.controls.own_controls()) {
+        text.push_str(&sheet.export(theme.accent));
+    }
     text
 }
 
@@ -1636,8 +1684,11 @@ pub fn config_dir() -> PathBuf {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// preset id, or the file name (without .toml) of a theme in ~/.config/memrium/themes/
+    /// the template: preset id, or the file name (without .toml) of a file in ~/.config/memrium/themes/. It brings how the
+    /// desktop is worked with (panels, tiling, animations, launcher, scrolling), and the look too unless `look` names another
     pub theme: String,
+    /// the theme: whose colours, glass, windows, icons and wallpaper to wear (an id like `theme`); empty = the template's own
+    pub look: String,
     /// any Theme fields, merged over the chosen theme
     #[serde(rename = "override")]
     pub overrides: toml::Table,
@@ -1653,6 +1704,8 @@ pub struct Config {
     pub power: crate::idle::IdlePrefs,
     /// keyboard shortcuts of the shell
     pub keys: crate::keys::KeyBinds,
+    /// which desktops tile their windows by themselves
+    pub tiling: crate::tiling::TilingPrefs,
     /// city for the weather in the widgets panel (empty = no weather, nothing is fetched)
     pub weather_city: String,
     /// monitors: which is the main one, where the others sit, scale, modes
@@ -1673,8 +1726,44 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { theme: "macos".into(), overrides: toml::Table::new(), pinned: Vec::new(), desktop: Default::default(), input: Default::default(), screenshots: Default::default(), power: Default::default(), keys: Default::default(), weather_city: String::new(), display: Default::default(), desk_widgets: Vec::new(), language: "auto".into(), cc_tiles: Vec::new(), notifications: NotifyPrefs::default(), osd: OsdPrefs::default(), privacy: Default::default() }
+        Config { theme: "macos".into(), look: String::new(), overrides: toml::Table::new(), pinned: Vec::new(), desktop: Default::default(), input: Default::default(), screenshots: Default::default(), power: Default::default(), keys: Default::default(), tiling: Default::default(), weather_city: String::new(), display: Default::default(), desk_widgets: Vec::new(), language: "auto".into(), cc_tiles: Vec::new(), notifications: NotifyPrefs::default(), osd: OsdPrefs::default(), privacy: Default::default() }
     }
+}
+
+/// Fields that make up a theme (how the desktop looks); every other field belongs to the template (how it works).
+const LOOK_TOP: &[&str] = &["dark", "accent", "auto_dark", "glass", "window", "menubar", "dock", "icons", "wallpaper", "quick", "quick_backing", "quick_grow"];
+/// the same inside `ui`
+const LOOK_UI: &[&str] = &["controls", "sidebar", "wall_tint", "accent_from_wall", "follow_gtk", "style_apps", "icon_theme", "popup_opacity", "corners", "highlight"];
+
+/// A full table cut in two: (the theme's fields, the template's fields).
+pub fn split_look(full: &toml::Table) -> (toml::Table, toml::Table) {
+    let (mut look, mut work) = (toml::Table::new(), toml::Table::new());
+    for (k, v) in full {
+        if k == "ui" {
+            if let toml::Value::Table(ui) = v {
+                let (mut l, mut w) = (toml::Table::new(), toml::Table::new());
+                for (uk, uv) in ui {
+                    if LOOK_UI.contains(&uk.as_str()) { l.insert(uk.clone(), uv.clone()); } else { w.insert(uk.clone(), uv.clone()); }
+                }
+                look.insert(k.clone(), toml::Value::Table(l));
+                work.insert(k.clone(), toml::Value::Table(w));
+                continue;
+            }
+        }
+        if LOOK_TOP.contains(&k.as_str()) { look.insert(k.clone(), v.clone()); } else { work.insert(k.clone(), v.clone()); }
+    }
+    (look, work)
+}
+
+/// The template's way of working with the theme's look on top (just the template, when it wears its own look).
+fn combined_table(template: &str, look: &str) -> toml::Table {
+    let mut t = base_table(template);
+    if look.is_empty() || look == template {
+        return t;
+    }
+    let (face, _) = split_look(&base_table(look));
+    merge(&mut t, &face);
+    t
 }
 
 fn merge(base: &mut toml::Table, over: &toml::Table) {
@@ -1765,7 +1854,7 @@ shadow = [0.1836, 22.0, 8.0]
 impl Config {
     /// The resolved theme: preset + overrides. A broken config falls back to the macOS preset.
     pub fn resolve(&self) -> Theme {
-        let mut t = base_table(&self.theme);
+        let mut t = combined_table(&self.theme, &self.look);
         let base_liquid = t.get("glass").and_then(|g| g.get("mode")).and_then(|m| m.as_str()) == Some("liquid");
         merge(&mut t, &self.overrides);
         // glass tuned by hand before the macOS template became liquid glass was saved without its mode (it was the
@@ -1800,7 +1889,7 @@ impl Config {
 
     /// Store `current` as base theme + minimal overrides.
     pub fn set_from(&mut self, current: &Theme) {
-        let base = base_table(&self.theme);
+        let base = combined_table(&self.theme, &self.look);
         if let Ok(toml::Value::Table(cur)) = toml::Value::try_from(current) {
             self.overrides = diff(&base, &cur);
             // changed glass always says its mode, so that glass without one can be told to come from older builds
@@ -1931,6 +2020,32 @@ mod tests {
     }
 
     #[test]
+    fn theme_and_template_are_chosen_apart() {
+        let presets: Vec<&str> = PRESETS.iter().map(|(id, _)| *id).collect();
+        assert!(presets.len() >= 2, "needs two presets");
+        let (a, b) = (presets[0], presets[1]);
+        let own = |id: &str| Config { theme: id.into(), ..Config::default() }.resolve();
+        let (ta, tb) = (own(a), own(b));
+        // template b worn with the theme of a: b's panels and tiling, a's colours and glass
+        let mut cfg = Config::default();
+        cfg.theme = b.into();
+        cfg.look = a.into();
+        let t = cfg.resolve();
+        assert_eq!(t.glass, ta.glass);
+        assert_eq!(t.accent, ta.accent);
+        assert_eq!(t.layout, tb.layout);
+        assert_eq!(t.tiling, tb.tiling);
+        assert_eq!(t.bars.len(), tb.bars.len());
+        // changes made on top are kept as the difference from that mix
+        let mut changed = t.clone();
+        changed.accent = [0.9, 0.1, 0.1];
+        cfg.set_from(&changed);
+        assert_eq!(cfg.resolve().accent, [0.9, 0.1, 0.1]);
+        // no theme named: the template wears its own look
+        assert_eq!(own(b).glass, tb.glass);
+    }
+
+    #[test]
     fn template_names_become_file_names() {
         assert_eq!(slug("My Theme!"), "my-theme");
         assert_eq!(slug("  "), "theme");
@@ -1959,6 +2074,19 @@ mod tests {
         g.set_mode(GlassMode::Custom);
         assert_eq!((g.blur, g.refraction), (13.0, 77.0));
         assert_eq!(g.mode, GlassMode::Custom);
+    }
+
+    #[test]
+    fn the_tiling_bar_is_edited_and_kept_like_the_others() {
+        let mut cfg = Config::default();
+        let mut t = cfg.resolve();
+        assert_eq!(t.tiling_bar, crate::widget::tiling_bar());
+        t.tiling_bar.edge = Edge::Bottom;
+        t.tiling_bar.right.retain(|w| w.kind != "wifi");
+        cfg.set_from(&t);
+        let saved: Config = toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+        assert_eq!(saved.resolve().tiling_bar, t.tiling_bar);
+        assert_eq!(saved.resolve().bars, Config::default().resolve().bars);
     }
 
     #[test]
@@ -2093,7 +2221,7 @@ mod appearance_contract {
                         let what = format!("{id}, dark {dark}, {deco:?}, {look:?}");
                         for line in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
                             let key = line.split('=').next().unwrap().trim();
-                            assert!(READ_BY_CHEBRIUM.contains(&key) || READ_BY_QT_STYLE_ONLY.contains(&key), "{what}: `{key}` is written but nobody reads it");
+                            assert!(READ_BY_CHEBRIUM.contains(&key) || READ_BY_QT_STYLE_ONLY.contains(&key) || key.starts_with("style_"), "{what}: `{key}` is written but nobody reads it");
                         }
                         assert!(text.parse::<toml::Table>().is_ok(), "{what}: not TOML:\n{text}");
                         let a = Appearance::parse(&text);
@@ -2122,8 +2250,9 @@ mod appearance_contract {
                         } else {
                             assert_eq!(a.glass_drop, None, "{what}: a style that is no droplet");
                         }
-                        let c = &t.ui.controls;
-                        assert_eq!((a.controls.kind, a.controls.flavour), (look.kind(), c.flavour.flavour()), "{what}");
+                        // (as the shell itself draws them: a style file chosen on this machine stands over the template)
+                        let c = &t.ui.controls.to_chebrium();
+                        assert_eq!((a.controls.kind, a.controls.flavour), (c.kind, c.flavour), "{what}");
                         assert_eq!((a.controls.accent_pick, a.controls.multi), (c.accent_pick, c.multi), "{what}");
                         assert!(close(a.controls.depth, c.depth.clamp(0.0, 1.5)) && close(a.controls.round, c.round.clamp(0.0, 1.0)), "{what}: controls");
                         assert!(close(a.controls.thickness, c.thickness.clamp(0.0, 1.0)), "{what}: thickness");

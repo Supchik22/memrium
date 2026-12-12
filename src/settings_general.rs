@@ -159,8 +159,8 @@ fn rainbow(ui: &mut Ui, cx: f32, cy: f32) {
     ui.fill([cx - 5.0, cy - 5.0, 10.0, 10.0], 5.0, [1.0; 3], 0.9);
 }
 
-pub(super) fn page_appearance(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw: f32, hsv: &mut Option<[f32; 3]>, open: &mut bool, gtk_note: &mut String) {
-    ui.text(x, y + 52.0, "Appearance", 22.0, true, ui.ink, 0.97, Align::Left);
+pub(super) fn page_appearance(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw: f32, hsv: &mut Option<[f32; 3]>, open: &mut bool) {
+    ui.text(x, y + 52.0, "Colours", 22.0, true, ui.ink, 0.97, Align::Left);
     let gy = y + 76.0;
     group(ui, [x, gy, cw, 314.0]);
     let (px, pw) = (x + 16.0, cw - 32.0);
@@ -192,15 +192,16 @@ pub(super) fn page_appearance(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32
     // ---- accent colour
     let ay = gy + 104.0 + 34.0;
     ui.row(px, ay, "Accent colour");
+    // (our own set: the blue, teal and pink the shell grew up with, and some less usual ones)
     let accents: [(&str, [f32; 3]); 8] = [
-        ("Blue", [0.04, 0.52, 1.0]),
-        ("Purple", [0.55, 0.30, 0.85]),
+        ("Blue", [0.17, 0.47, 0.96]),
+        ("Teal", [0.315, 0.633, 0.70]),
         ("Pink", [0.95, 0.30, 0.60]),
-        ("Red", [0.95, 0.28, 0.25]),
-        ("Orange", [1.0, 0.58, 0.10]),
-        ("Yellow", [1.0, 0.80, 0.10]),
-        ("Green", [0.20, 0.72, 0.40]),
-        ("Graphite", [0.45, 0.47, 0.52]),
+        ("Lilac", [0.64, 0.56, 0.95]),
+        ("Coral", [1.0, 0.46, 0.36]),
+        ("Lime", [0.62, 0.82, 0.25]),
+        ("Sand", [0.86, 0.70, 0.42]),
+        ("Slate", [0.45, 0.47, 0.52]),
     ];
     let slots = accents.len() + 1;
     let named = accents.iter().position(|(_, c)| (ctx.theme.accent[0] - c[0]).abs() < 0.01 && (ctx.theme.accent[1] - c[1]).abs() < 0.01 && (ctx.theme.accent[2] - c[2]).abs() < 0.01);
@@ -241,7 +242,6 @@ pub(super) fn page_appearance(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32
 
     // ---- the rest of the group
     let mut f = Form::new(px, gy + 104.0 + 74.0 + 24.0, pw, 46.0);
-    f.pick(ui, "Highlight colour", &mut ctx.theme.ui.highlight, &[(None, "Accent"), (Some([0.55, 0.57, 0.62]), "Graphite"), (Some([0.95, 0.72, 0.15]), "Gold")]);
     f.pick(ui, "Sidebar icon size", &mut ctx.theme.ui.sidebar, &[(SidebarSize::Small, "Small"), (SidebarSize::Medium, "Medium"), (SidebarSize::Large, "Large")]);
     f.toggle(ui, "Allow wallpaper tinting in windows", &mut ctx.theme.ui.wall_tint);
 
@@ -268,42 +268,56 @@ pub(super) fn page_appearance(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32
             ui.changed = true;
         }
     }
+}
 
-    // ---- how the controls look, and the GTK theme
-    let cy = sy + 232.0 + 16.0;
-    group(ui, [x, cy, cw, 418.0 + 6.0 * 46.0]);
-    ui.section(px, cy + 26.0, "CONTROLS");
-    let c = &mut ctx.theme.ui.controls;
-    let mut f = Form::new(px, cy + 60.0, pw, 46.0);
-    // a whole look in one go: the controls of Memrium Design (flat tonal fills, a handle slider, pill buttons, filled fields)
-    let mut preset = 0u8;
-    if f.pick(ui, "Preset", &mut preset, &[(0, "Custom"), (1, "Memrium Design")]) && preset == 1 {
-        *c = crate::theme::ControlStyle::memrium_design();
-    }
-    f.pick(ui, "Style", &mut c.look, &[(ControlLook::Keys, "Keys"), (ControlLook::Flat, "Flat"), (ControlLook::Mono, "Mono"), (ControlLook::Jelly, "Jelly")]);
-    // the shape is a preset of the two sliders below and of the corner smoothing of the whole desktop: a squircle is a rounded square whose
-    // corners bend in gradually (not a circle's arc)
-    let corners = &mut ctx.theme.ui.corners;
-    let mut shape = control_shape(c.round, *corners);
-    if f.pick(ui, "Shape", &mut shape, &[(0, "Pill"), (1, "Squircle"), (2, "Rounded"), (3, "Square")]) {
-        let (round, smooth) = shape_values(shape, *corners);
-        c.round = round;
-        *corners = smooth;
-    }
-    f.pick(ui, "Mono flavour", &mut c.flavour, &[(ControlFlavour::Plain, "Plain"), (ControlFlavour::Halo, "Halo"), (ControlFlavour::Edge, "Edge"), (ControlFlavour::Aurora, "Aurora"), (ControlFlavour::Line, "Line"), (ControlFlavour::Tint, "Tint")]);
-    for (i, p) in chebrium::style::PARTS.iter().enumerate() {
-        let looks: Vec<(u8, &str)> = p.2.iter().enumerate().map(|(k, l)| (k as u8, l.1)).collect();
-        f.pick(ui, p.1, &mut c.parts[i], &looks);
-    }
-    f.pick(ui, "Switches", &mut c.switch, &[(ControlSwitch::Texture, "Texture"), (ControlSwitch::Classic, "Classic"), (ControlSwitch::Handle, "Handle"), (ControlSwitch::Ring, "Ring"), (ControlSwitch::Tick, "Tick")]);
-    f.slider(ui, "Depth", &mut c.depth, 0.0, 1.5, "");
-    f.slider(ui, "Roundness", &mut c.round, 0.0, 1.0, "");
-    f.slider(ui, "Thickness", &mut c.thickness, 0.0, 1.0, "");
-    f.pick(ui, "Chosen segment", &mut c.accent_pick, &[(false, "Light"), (true, "Accent")]);
-    f.toggle(ui, "Several accent colours", &mut c.multi);
-    separator(ui, x, f.y - 14.0, cw);
-    ui.section(px, f.y + 12.0, "GTK THEME");
-    f.skip(30.0);
+/// How the controls look: the style file, or, without one, each part chosen by hand; then what other programs get.
+pub(super) fn page_controls(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw: f32, gtk_note: &mut String) {
+    ui.text(x, y + 52.0, "Controls", 22.0, true, ui.ink, 0.97, Align::Left);
+    let (px, pw) = (x + 16.0, cw - 32.0);
+    // ---- the style file: one chosen look for every program, and its measures to turn
+    let top = y + 76.0;
+    let cy = top + style_file(ui, ctx, x, top, cw) + 16.0;
+    // with a style file the choices below would change nothing, so they are not offered
+    let gy = if chebrium::stylesheet::active().is_some() {
+        ui.text(px, cy + 6.0, "The style file sets the controls. Choose Off above to pick each part by hand.", 12.0, false, ui.ink, 0.55, Align::Left);
+        cy + 26.0
+    } else {
+        let tall = 60.0 + (10 + chebrium::style::PARTS.len()) as f32 * 46.0 + 2.0 * 34.0 - 14.0;
+        group(ui, [x, cy, cw, tall]);
+        ui.section(px, cy + 26.0, "CONTROLS");
+        let c = &mut ctx.theme.ui.controls;
+        let mut f = Form::new(px, cy + 60.0, pw, 46.0);
+        // a whole look in one go: the controls of Memrium Design (flat tonal fills, a handle slider, pill buttons, filled fields)
+        let mut preset = 0u8;
+        if f.pick(ui, "Preset", &mut preset, &[(0, "Custom"), (1, "Memrium Design"), (2, "Adwaita")]) && preset != 0 {
+            *c = if preset == 2 { crate::theme::ControlStyle::adwaita() } else { crate::theme::ControlStyle::memrium_design() };
+        }
+        f.pick(ui, "Style", &mut c.look, &[(ControlLook::Keys, "Keys"), (ControlLook::Flat, "Flat"), (ControlLook::Mono, "Mono"), (ControlLook::Jelly, "Jelly")]);
+        // the shape is a preset of the two sliders below and of the corner smoothing of the whole desktop: a squircle is a rounded square whose
+        // corners bend in gradually (not a circle's arc)
+        let corners = &mut ctx.theme.ui.corners;
+        let mut shape = control_shape(c.round, *corners);
+        if f.pick(ui, "Shape", &mut shape, &[(0, "Pill"), (1, "Squircle"), (2, "Rounded"), (3, "Square")]) {
+            let (round, smooth) = shape_values(shape, *corners);
+            c.round = round;
+            *corners = smooth;
+        }
+        f.pick(ui, "Mono flavour", &mut c.flavour, &[(ControlFlavour::Plain, "Plain"), (ControlFlavour::Halo, "Halo"), (ControlFlavour::Edge, "Edge"), (ControlFlavour::Aurora, "Aurora"), (ControlFlavour::Line, "Line"), (ControlFlavour::Tint, "Tint")]);
+        for (i, p) in chebrium::style::PARTS.iter().enumerate() {
+            let looks: Vec<(u8, &str)> = p.2.iter().enumerate().map(|(k, l)| (k as u8, l.1)).collect();
+            f.pick(ui, p.1, &mut c.parts[i], &looks);
+        }
+        f.pick(ui, "Switches", &mut c.switch, &[(ControlSwitch::Texture, "Texture"), (ControlSwitch::Classic, "Classic"), (ControlSwitch::Handle, "Handle"), (ControlSwitch::Ring, "Ring"), (ControlSwitch::Tick, "Tick"), (ControlSwitch::Drop, "Drop"), (ControlSwitch::Wave, "Wave"), (ControlSwitch::Comb, "Comb"), (ControlSwitch::Beads, "Beads"), (ControlSwitch::Orbit, "Arc"), (ControlSwitch::Ink, "Ink")]);
+        f.slider(ui, "Depth", &mut c.depth, 0.0, 1.5, "");
+        f.slider(ui, "Roundness", &mut c.round, 0.0, 1.0, "");
+        f.slider(ui, "Thickness", &mut c.thickness, 0.0, 1.0, "");
+        f.pick(ui, "Chosen segment", &mut c.accent_pick, &[(false, "Light"), (true, "Accent")]);
+        f.toggle(ui, "Several accent colours", &mut c.multi);
+        cy + tall + 16.0
+    };
+    group(ui, [x, gy, cw, 320.0]);
+    ui.section(px, gy + 26.0, "GTK THEME");
+    let mut f = Form::new(px, gy + 60.0, pw, 46.0);
     ui.row(px, f.y, "Take light or dark and the accent");
     if ui.button([x + cw - 16.0 - 176.0, f.y - 15.0, 176.0, 30.0], "Take from the GTK theme", false) {
         *gtk_note = match crate::gtk::read() {
@@ -923,8 +937,8 @@ pub(super) fn page_cursor(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw
 }
 
 pub(super) fn page_themes(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw: f32, actions: &mut Vec<SettingsAction>, share: &mut (String, String)) {
-    ui.text(x, y + 52.0, "Themes", 22.0, true, ui.ink, 0.97, Align::Left);
-    ui.section(x, y + 86.0, "TEMPLATES");
+    ui.text(x, y + 52.0, "Templates", 22.0, true, ui.ink, 0.97, Align::Left);
+    ui.section(x, y + 86.0, "READY-MADE LOOKS");
     let gap = 14.0;
     let cardw = (cw - gap * 2.0) / 3.0;
     for (i, (id, name)) in ctx.presets.iter().take(9).enumerate() {
@@ -955,9 +969,9 @@ pub(super) fn page_themes(ui: &mut Ui, ctx: &mut SettingsCtx, x: f32, y: f32, cw
         actions.push(SettingsAction::SaveTemplate(share.0.trim().to_string()));
     }
     yy += 44.0;
-    ui.row(x, yy, "Theme file");
+    ui.row(x, yy, "Template file");
     ui.text_field([x + 110.0, yy - 13.0, field_w, 26.0], "share-file", &mut share.1);
-    if ui.button([x + cw - btn_w, yy - 14.0, btn_w, 28.0], "Import a theme file", false) && !share.1.trim().is_empty() {
+    if ui.button([x + cw - btn_w, yy - 14.0, btn_w, 28.0], "Import a template file", false) && !share.1.trim().is_empty() {
         actions.push(SettingsAction::ImportTemplate(share.1.trim().to_string()));
     }
     let mut f = Form::new(x, yy + 36.0, cw, 42.0);
@@ -1101,4 +1115,73 @@ mod sheet_tests {
         }
         assert_eq!(wrap_lines("", 50.0, &mut width), [""]);
     }
+}
+
+/// The style file's group: which style, and (with one chosen) sliders for what it says, written back as the user's own
+/// "mine". Returns the group's height.
+fn style_file(ui: &mut Ui<'_>, ctx: &mut SettingsCtx<'_>, x: f32, y: f32, cw: f32) -> f32 {
+    use chebrium::stylesheet as sheets;
+    let (px, pw) = (x + 16.0, cw - 32.0);
+    let current = sheets::active();
+    let names = sheets::names();
+    // (more than eight choices take two rows)
+    let many = if names.len() + 1 + sheets::user_path().exists() as usize > 8 { 34.0 } else { 0.0 };
+    let height = many + if current.is_some() { 60.0 + 9.0 * 46.0 + 2.0 * 34.0 + 24.0 } else { 60.0 + 46.0 + 34.0 };
+    group(ui, [x, y, cw, height]);
+    ui.section(px, y + 26.0, "STYLE FILE");
+    let mut f = Form::new(px, y + 60.0, pw, 46.0);
+    // the choices: none, then every style; `style.css` alone counts as "own file"
+    let chosen = sheets::chosen();
+    let mut options: Vec<String> = vec![sheets::OFF.into()];
+    options.extend(names.iter().take(12).cloned());
+    if sheets::user_path().exists() {
+        options.push(String::new());
+    }
+    let label = |n: &str| match n {
+        "" => "style.css".to_string(),
+        n => n.chars().next().map(|c| c.to_uppercase().collect::<String>() + &n[c.len_utf8()..]).unwrap_or_default(),
+    };
+    let labels: Vec<String> = options.iter().map(|n| label(n)).collect();
+    let shown: Vec<(usize, &str)> = labels.iter().enumerate().map(|(i, l)| (i, l.as_str())).collect();
+    let mut at = options.iter().position(|n| *n == chosen).unwrap_or(0);
+    // (with nothing said and no style.css, nothing is chosen: the first, "Off")
+    let mut wrote = false;
+    if f.pick(ui, "Style", &mut at, &shown) {
+        wrote = sheets::choose(&options[at]).is_ok();
+    }
+    if let Some(sheet) = current {
+        let before = sheet.rules(ctx.theme.dark).clone();
+        let mut r = before.clone();
+        let mut pc = r.roundness * 100.0;
+        f.slider(ui, "Corners", &mut pc, 0.0, 100.0, "%");
+        r.roundness = (pc / 100.0).clamp(0.0, 1.0);
+        let mut motion = r.motion * 100.0;
+        f.slider(ui, "Motion", &mut motion, 40.0, 250.0, "%");
+        r.motion = motion / 100.0;
+        f.slider(ui, "Rail", &mut r.rail, 2.0, 18.0, "px");
+        f.slider(ui, "Knob", &mut r.knob, 8.0, 28.0, "px");
+        f.slider(ui, "Knob gap", &mut r.gap, 0.0, 8.0, "px");
+        f.slider(ui, "Container corners", &mut r.radius, 0.0, 34.0, "px");
+        let looks: Vec<(u8, &str)> = chebrium::style::PARTS[0].2.iter().enumerate().map(|(k, l)| (k as u8, l.1)).collect();
+        f.pick(ui, "Slider", &mut r.slider, &looks);
+        let switches: Vec<(chebrium::style::SwitchLook, &str)> = chebrium::style::SwitchLook::ALL.into_iter().zip(["Texture", "Classic", "Handle", "Ring", "Tick", "Drop", "Wave", "Comb", "Beads", "Arc", "Ink"]).collect();
+        f.pick(ui, "Switch", &mut r.switch, &switches);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
+        let changed = !near(r.roundness * 100.0, before.roundness * 100.0) || !near(r.motion * 100.0, before.motion * 100.0) || !near(r.rail, before.rail) || !near(r.knob, before.knob) || !near(r.gap, before.gap) || !near(r.radius, before.radius) || r.slider != before.slider || r.switch != before.switch;
+        // an edit of another style starts "mine" from it; the built-in ones and style.css stay as they are
+        if changed && !wrote {
+            let base = sheets::text_of(&chosen).unwrap_or_default();
+            let _ = std::fs::create_dir_all(sheets::styles_dir());
+            wrote = std::fs::write(sheets::styles_dir().join("mine.css"), sheets::edited(&base, &r)).is_ok() && sheets::choose("mine").is_ok();
+        }
+        ui.text(px, f.y - 10.0, "Your changes are kept as the style \"mine\"", 11.5, false, ui.ink, 0.55, Align::Left);
+    } else {
+        ui.text(px, f.y - 10.0, "One look for every program, Qt and GTK too", 11.5, false, ui.ink, 0.55, Align::Left);
+    }
+    if wrote {
+        // Qt and GTK programs take the new values too
+        crate::theme::export_appearance(ctx.theme, ctx.language);
+        ui.changed = true;
+    }
+    height
 }

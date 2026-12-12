@@ -32,7 +32,7 @@ fn shade(h: &str, t: f32) -> String {
 
 /// The inner elements of a Lucide icon (24x24 strokes), placed in a box of `size` at (`x`, `y`) in `colour`.
 fn lucide(name: &str, x: f32, y: f32, size: f32, colour: &str, width: f32) -> String {
-    let path = format!("{}/chebrium/assets/lucide-all/{name}.svg", env!("CARGO_MANIFEST_DIR"));
+    let path = format!("{}/../chebrium/assets/lucide-all/{name}.svg", env!("CARGO_MANIFEST_DIR"));
     let text = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("no lucide icon {name}"));
     let start = text.find("<svg").unwrap();
     let open_end = start + text[start..].find('>').unwrap() + 1;

@@ -760,6 +760,7 @@ pub fn run(args: Args) {
     state.start_notifications();
     state.tray.start();
     state.appmenu.start();
+    state.settings_service.start();
     state.export_env = true;
     state.power_events = Some(crate::power_events::PowerEvents::start(true));
     state.start_xwayland(calloop.handle());
@@ -768,10 +769,13 @@ pub fn run(args: Args) {
     state.init_wallpaper();
     start_secrets();
     start_agent();
+    crate::disk_watch::start();
     start_link();
     if let Some(cmd) = &args.exec {
         let _ = std::process::Command::new("sh").arg("-c").arg(cmd).spawn();
     }
+    // the notes' reminders are told of whether or not Notes was opened
+    memrium_de::fsops::spawn_own("memrium_notes", &["--remind".to_string()], &socket);
     // autostart: one command per line in ~/.config/memrium/autostart
     if let Ok(text) = std::fs::read_to_string(memrium_de::theme::config_dir().join("autostart")) {
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {

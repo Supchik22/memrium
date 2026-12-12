@@ -127,6 +127,13 @@ impl Panel {
         self
     }
 
+    /// A rounded rectangle's outline alone, `width` wide inside the edge of (x, y, w, h).
+    pub fn ring(r: [f32; 4], radius: f32, width: f32, colour: [f32; 3]) -> Self {
+        let mut p = Panel::solid(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, r[2], r[3], radius, colour, colour).flat();
+        p.fx[0] = -width;
+        p
+    }
+
     /// No gloss / hairline (flat fill, used for window content).
     pub fn flat(mut self) -> Self {
         self.fx[2] = 0.0;
@@ -2384,11 +2391,21 @@ impl Renderer {
                         continue;
                     }
                     self.fade.set(*fade);
-                    self.write_slot_binned(slot, panels, Some(*bbox));
-                    self.fade.set(1.0);
-                    for &sc in &scs {
-                        draws.push((true, None, Self::offsets(slot), sc, tier_of(panels)));
+                    // a busy window (a page of wavy sliders) holds more panels than one draw takes: the rest go in
+                    // further draws over it, never dropped
+                    for (k, part) in panels.chunks(MAX_PANELS).enumerate() {
+                        if k > 0 {
+                            if slot + 1 >= WINDOW_SLOTS {
+                                break;
+                            }
+                            slot += 1;
+                        }
+                        self.write_slot_binned(slot, part, Some(*bbox));
+                        for &sc in &scs {
+                            draws.push((true, None, Self::offsets(slot), sc, tier_of(part)));
+                        }
                     }
+                    self.fade.set(1.0);
                 }
                 Item::Surface { tex, rect, clip, frosted, alpha, veil, hole } => {
                     if *alpha < 0.005 {
