@@ -112,7 +112,7 @@ button.flat, button.image-button.flat, headerbar button.flat {{ background-color
 button.flat:hover {{ background-color: {bh}; }}
 button.suggested-action, button.default, button.text-button.suggested-action {{ background-color: {a}; background-image: none; color: #ffffff; box-shadow: none; }}
 button.suggested-action:hover {{ background-color: {ah}; }}
-button.destructive-action {{ background-color: #e62d42; background-image: none; color: #ffffff; box-shadow: none; }}
+button.destructive-action {{ background-color: {danger}; background-image: none; color: #ffffff; box-shadow: none; }}
 button:focus-visible {{ outline: 2px solid alpha({a}, 0.6); outline-offset: 2px; }}
 
 /* fields */
@@ -179,9 +179,10 @@ window.csd.maximized, window.csd.fullscreen, window.csd.tiled {{ border-radius: 
 "#,
         controls = window_controls(theme.window.decoration),
         ah = hex(mix(accent, white, 0.12)),
+        danger = hex(theme.ui.danger),
         pop_r = (win_r * 0.6).clamp(6.0, 14.0).round()
     );
-    if let Some(sheet) = chebrium::stylesheet::for_desktop(&theme.ui.controls.own_controls()) {
+    if let Some(sheet) = chebrium::stylesheet::for_desktop() {
         out += &styled(sheet, theme);
     }
     out
@@ -480,19 +481,6 @@ mod tests {
         assert_eq!(s.matches('{').count(), s.matches('}').count());
         assert!(s.contains("@define-color accent_bg_color #0080ff;"));
         assert!(!s.contains("{{") && !s.contains("}}"), "format escapes left over");
-    }
-
-    #[test]
-    fn the_design_preset_adds_the_style_files_values() {
-        let mut t = Theme::default();
-        t.ui.controls = crate::theme::ControlStyle::memrium_design();
-        let s = css(&t);
-        assert!(s.contains("/* the style file */") && s.contains("min-width: 16px"), "{s}");
-        assert_eq!(s.matches('{').count(), s.matches('}').count());
-        t.ui.controls = crate::theme::ControlStyle::default();
-        if chebrium::stylesheet::active().is_none() {
-            assert!(!css(&t).contains("/* the style file */"));
-        }
     }
 
     #[test]
