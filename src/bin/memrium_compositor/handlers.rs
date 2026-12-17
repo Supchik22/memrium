@@ -92,6 +92,7 @@ impl State {
         // the desktop widgets that are programs of their own: what is installed (read again at the next start)
         memrium_de::deskwidgets::set_ext(memrium_de::deskwidgets::discover());
         State {
+            tabs: Default::default(),
             dh: dh.clone(),
             renderer,
             compositor_state: CompositorState::new::<State>(dh),
@@ -203,6 +204,7 @@ impl State {
             events_from_desktop: false,
             appstyle_last: None,
             gtk_rx: None,
+            plugin_outcomes: std::sync::mpsc::channel(),
             gtk_next: std::time::Instant::now(),
             gtk_last: None,
             tray_shown: Vec::new(),
