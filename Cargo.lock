@@ -347,7 +347,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 [[package]]
 name = "biformis"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/memrium-core#de20007f998ae48bd4437c5070c66701e3f4cabf"
+source = "git+https://github.com/Supchik22/memrium-core#6e88b5c2e342183650b6b905829785bae9516d78"
 dependencies = [
  "biformis-macros",
  "bytemuck",
@@ -358,7 +358,7 @@ dependencies = [
 [[package]]
 name = "biformis-macros"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/memrium-core#de20007f998ae48bd4437c5070c66701e3f4cabf"
+source = "git+https://github.com/Supchik22/memrium-core#6e88b5c2e342183650b6b905829785bae9516d78"
 dependencies = [
  "naga",
  "proc-macro2",
@@ -645,7 +645,7 @@ dependencies = [
 [[package]]
 name = "chebrium"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/chebrium#8df6878f3606c1ca4dc6d8821be4db6da7e2c25e"
+source = "git+https://github.com/Supchik22/chebrium#0de9ff66e3ee4bc535d286a8af256f429026f3b1"
 dependencies = [
  "bytemuck",
  "libc",
@@ -1082,7 +1082,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2231,7 +2231,7 @@ dependencies = [
 [[package]]
 name = "memrium-core"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/memrium-core#de20007f998ae48bd4437c5070c66701e3f4cabf"
+source = "git+https://github.com/Supchik22/memrium-core#6e88b5c2e342183650b6b905829785bae9516d78"
 dependencies = [
  "biformis",
  "bytemuck",
@@ -2301,12 +2301,12 @@ dependencies = [
 [[package]]
 name = "memrium-markdown"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/chebrium#8df6878f3606c1ca4dc6d8821be4db6da7e2c25e"
+source = "git+https://github.com/Supchik22/chebrium#0de9ff66e3ee4bc535d286a8af256f429026f3b1"
 
 [[package]]
 name = "memrium-vision"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/memrium-core#de20007f998ae48bd4437c5070c66701e3f4cabf"
+source = "git+https://github.com/Supchik22/memrium-core#6e88b5c2e342183650b6b905829785bae9516d78"
 dependencies = [
  "image",
  "libc",
@@ -3583,7 +3583,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4089,7 +4089,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5042,7 +5042,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
