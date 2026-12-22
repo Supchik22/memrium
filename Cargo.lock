@@ -347,7 +347,7 @@ checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 [[package]]
 name = "biformis"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/memrium-core#6e88b5c2e342183650b6b905829785bae9516d78"
+source = "git+https://github.com/Supchik22/memrium-core#cc6d60e993ac946b91f3fe7f7fa18f458fa97b8c"
 dependencies = [
  "biformis-macros",
  "bytemuck",
@@ -358,7 +358,7 @@ dependencies = [
 [[package]]
 name = "biformis-macros"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/memrium-core#6e88b5c2e342183650b6b905829785bae9516d78"
+source = "git+https://github.com/Supchik22/memrium-core#cc6d60e993ac946b91f3fe7f7fa18f458fa97b8c"
 dependencies = [
  "naga",
  "proc-macro2",
@@ -645,7 +645,7 @@ dependencies = [
 [[package]]
 name = "chebrium"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/chebrium#0de9ff66e3ee4bc535d286a8af256f429026f3b1"
+source = "git+https://github.com/Supchik22/chebrium#1129fb6f46b4ccf6cc39a8bd49b9007475598935"
 dependencies = [
  "bytemuck",
  "libc",
@@ -2231,10 +2231,8 @@ dependencies = [
 [[package]]
 name = "memrium-core"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/memrium-core#6e88b5c2e342183650b6b905829785bae9516d78"
+source = "git+https://github.com/Supchik22/memrium-core#cc6d60e993ac946b91f3fe7f7fa18f458fa97b8c"
 dependencies = [
- "biformis",
- "bytemuck",
  "bzip2",
  "chebrium",
  "flate2",
@@ -2243,15 +2241,14 @@ dependencies = [
  "libc",
  "md-5",
  "png 0.17.16",
- "pollster",
  "resvg",
  "roxmltree",
  "serde",
  "serde_json",
  "sevenz-rust2",
+ "sommerso-engine",
  "tar",
  "toml 0.8.23",
- "wgpu",
  "xz2",
  "zbus",
  "zip",
@@ -2301,12 +2298,12 @@ dependencies = [
 [[package]]
 name = "memrium-markdown"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/chebrium#0de9ff66e3ee4bc535d286a8af256f429026f3b1"
+source = "git+https://github.com/Supchik22/chebrium#1129fb6f46b4ccf6cc39a8bd49b9007475598935"
 
 [[package]]
 name = "memrium-vision"
 version = "0.1.0"
-source = "git+https://github.com/Supchik22/memrium-core#6e88b5c2e342183650b6b905829785bae9516d78"
+source = "git+https://github.com/Supchik22/memrium-core#cc6d60e993ac946b91f3fe7f7fa18f458fa97b8c"
 dependencies = [
  "image",
  "libc",
@@ -3914,6 +3911,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "sommerso-engine"
+version = "0.1.0"
+source = "git+https://github.com/Supchik22/memrium-core#cc6d60e993ac946b91f3fe7f7fa18f458fa97b8c"
+dependencies = [
+ "biformis",
+ "bytemuck",
+ "flate2",
+ "image",
+ "pollster",
+ "resvg",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "wgpu",
+ "zip",
+]
+
+[[package]]
 name = "spirv"
 version = "0.3.0+sdk-1.3.268.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5042,7 +5057,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
